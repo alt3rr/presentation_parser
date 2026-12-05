@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from src.parser import parse_presentation
+from src.parser import PresentationNotFound, parse_presentation
 from src.public_web import public_addresses
 from src.web_discovery import github_candidates, result_url, web_presentations
 
@@ -53,6 +53,16 @@ class PublicWebTest(unittest.TestCase):
             deck = parse_presentation(url)
         self.assertEqual(deck["slides"][0]["content"], "Recursion")
 
+    def test_extracts_document_links_from_a_landing_page(self):
+        url = "https://course.example.edu/lecture/"
+        headers = Message()
+        headers["Content-Type"] = "text/html"
+        html = b'<a href="lecture.pdf#page=1">Notes</a><a href="javascript:void(0)">Menu</a>'
+        with patch("src.parser.fetch_public", return_value=(html, headers, url)):
+            with self.assertRaises(PresentationNotFound) as failure:
+                parse_presentation(url)
+        self.assertEqual(failure.exception.links, ("https://course.example.edu/lecture/lecture.pdf",))
+
     def test_private_and_loopback_dns_answers_are_rejected(self):
         answer = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
         with patch("src.public_web.socket.getaddrinfo", return_value=[answer]):
@@ -71,6 +81,17 @@ class PublicWebTest(unittest.TestCase):
             ]),
         ):
             self.assertEqual(web_presentations("recursion", 1)[0]["source_url"], good)
+
+    def test_web_discovery_follows_linked_slide_document(self):
+        landing = "https://course.example.edu/lecture"
+        url = "https://course.example.edu/slides.pptx"
+        deck = {"source_url": url, "title": "Lecture", "slides": [{"content": "Recursion"}]}
+        with (
+            patch("src.web_discovery.bing_candidates", return_value=[landing]),
+            patch("src.web_discovery.parse_presentation", side_effect=[PresentationNotFound((url,)), deck]) as parse,
+        ):
+            self.assertEqual(web_presentations("recursion", 1), [deck])
+            self.assertEqual([call.args[0] for call in parse.call_args_list], [landing, url])
 
     def test_extracts_public_repository_pptx_and_decodes_web_result(self):
         data = {"payload": {"blackbirdSearchRoute": {"results": [

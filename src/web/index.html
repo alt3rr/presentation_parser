@@ -13,11 +13,14 @@
   form, article { background: white; border: 1px solid #d5ded4; border-radius: 12px; padding: 20px; }
   form { display: grid; gap: 12px; align-content: start; }
   label { display: grid; gap: 6px; font-weight: 600; }
-  input, button { font: inherit; border-radius: 6px; padding: 9px 12px; }
-  input { min-width: 0; border: 1px solid #aebdb2; }
+  input, textarea, button { font: inherit; border-radius: 6px; padding: 9px 12px; }
+  input, textarea { min-width: 0; border: 1px solid #aebdb2; }
   button { border: 0; background: #12593d; color: white; cursor: pointer; }
   button:disabled { opacity: .6; cursor: wait; }
   #results { display: grid; gap: 12px; margin: 16px 0; }
+  #job-log { background: white; border: 1px solid #d5ded4; border-radius: 12px; padding: 12px 16px; }
+  #job-events { max-height: 15rem; overflow: auto; padding-left: 1.5rem; }
+  #job-events time { color: #43584e; font-variant-numeric: tabular-nums; margin-right: 8px; }
   h2 { margin: 0 0 8px; font-size: 1.15rem; }
   details { margin-top: 12px; }
   summary { cursor: pointer; }
@@ -33,8 +36,13 @@
   .pagination { display: flex; align-items: center; gap: 10px; }
   .pagination[hidden] { display: none; }
   #catalog form { margin-top: 16px; }
+  #catalog-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  #catalog-list p { margin: 4px 0 0; color: #43584e; }
   .matches button { padding: 4px 8px; margin-right: 8px; }
   .slides li:focus { outline: 2px solid #12593d; outline-offset: 3px; }
+  .highlights figure { margin: 14px 0; }
+  .highlights blockquote { margin: 0 0 6px; border-left: 3px solid #12593d; padding-left: 12px; }
+  .highlights button { padding: 4px 8px; text-align: left; }
 </style>
 </head>
 <body>
@@ -44,15 +52,20 @@
   <form id="topic">
     <label>Тема<input name="topic" required placeholder="Python для начинающих"></label>
     <label>Число презентаций<input name="limit" type="number" min="1" max="20" value="3" required></label>
-    <button>Найти и разобрать</button>
+    <label class="checkbox"><input name="new_only" type="checkbox">Только новые из интернета</label>
+    <button>Найти презентации по теме</button>
   </form>
   <form id="presentation">
-    <label>Ссылка на презентацию<input name="url" type="url" required placeholder="Speaker Deck, Reveal.js или PPTX"></label>
+    <label>Ссылка на презентацию<input name="url" type="url" required placeholder="Speaker Deck, Reveal.js, PPTX или PDF"></label>
     <label class="checkbox"><input name="save" type="checkbox" checked>Добавить в локальный поиск</label>
     <button>Разобрать презентацию</button>
   </form>
 </div>
 <p id="status" role="status"></p>
+<details id="job-log" hidden>
+  <summary>Журнал задания</summary>
+  <ol id="job-events" role="log" aria-label="Ход поиска"></ol>
+</details>
 <section id="results" aria-label="Результаты"></section>
 <button id="download" type="button" hidden>Скачать JSON</button>
 <a id="download-markdown" hidden>Скачать Markdown</a>
@@ -64,6 +77,10 @@
 </section>
 <section id="catalog">
   <h2>Локальный каталог</h2>
+  <form id="catalog-search">
+    <label>Поиск в сохранённых презентациях<input name="q" maxlength="250" type="search" placeholder="Например, рекурсия"></label>
+    <button>Найти в каталоге</button>
+  </form>
   <p id="catalog-status" role="status"></p>
   <ul id="catalog-list"></ul>
   <div class="pagination" id="catalog-pages" hidden>
@@ -71,8 +88,8 @@
     <button id="catalog-next" type="button">Вперёд</button>
   </div>
   <form id="collection">
-    <label>Тема пополнения<input name="topic" placeholder="Оставь пустым для рубрики Programming"></label>
-    <label>Число презентаций<input name="limit" type="number" min="1" max="20" value="5" required></label>
+    <label>Темы пополнения<textarea name="topics" rows="3" placeholder="До восьми тем, по одной на строку. Пустое поле — рубрика Programming."></textarea></label>
+    <label>Число презентаций на тему<input name="limit" type="number" min="1" max="20" value="5" required></label>
     <button>Пополнить каталог</button>
   </form>
   <form id="site">
@@ -84,6 +101,9 @@
 </main>
 <script>
 const status = document.querySelector("#status");
+const logPanel = document.querySelector("#job-log");
+const jobEvents = document.querySelector("#job-events");
+const clock = new Intl.DateTimeFormat("ru", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const results = document.querySelector("#results");
 const download = document.querySelector("#download");
 const downloadMarkdown = document.querySelector("#download-markdown");
@@ -91,11 +111,13 @@ const downloadHtml = document.querySelector("#download-html");
 const retry = document.querySelector("#retry");
 const historyList = document.querySelector("#history");
 const recent = document.querySelector("#recent");
-const submitButtons = document.querySelectorAll("form button");
+const submitButtons = document.querySelectorAll("form:not(#catalog-search) button");
 let report;
 let retryId;
 let view = 0;
+let lastEvent = 0;
 let catalogOffset = 0;
+let catalogTopic = "";
 const catalogPageSize = 20;
 const stages = {starting: "Начинаем обработку…", searching: "Поиск в локальном каталоге…", collecting: "Загрузка презентаций…"};
 const states = {queued: "В очереди", running: "В работе", completed: "Завершено", failed: "Ошибка"};
@@ -111,8 +133,7 @@ function append(parent, tag, text) {
 function render(item) {
   const article = append(results, "article", "");
   append(article, "h2", item.presentation?.title || item.title);
-  const source = append(article, "a", "Открыть источник");
-  source.href = item.url;
+  if (item.url) append(article, "a", "Открыть источник").href = item.url;
   if (item.error) {
     append(article, "p", item.error);
     return;
@@ -136,6 +157,7 @@ function render(item) {
       row.value = slide.order;
       row.tabIndex = -1;
       slideRows.set(slide.order, row);
+      if (slide.page_url) append(row, "a", "Страница PDF").href = slide.page_url;
       if (slide.text_source === "ocr") append(row, "small", "Текст распознан с изображения");
       if (slide.content) append(row, "p", slide.content);
       for (const url of slide.images) {
@@ -153,6 +175,13 @@ function render(item) {
   details.addEventListener("toggle", () => {
     if (details.open) showSlides();
   });
+  function openSlide(order) {
+    details.open = true;
+    showSlides();
+    const slide = slideRows.get(order);
+    slide?.focus({preventScroll: true});
+    slide?.scrollIntoView({block: "nearest"});
+  }
   if (matchList) {
     matchList.className = "matches";
     matchList.setAttribute("aria-label", "Слайды по теме");
@@ -160,15 +189,10 @@ function render(item) {
       const row = append(matchList, "li", "");
       const button = append(row, "button", `Слайд ${match.order}`);
       append(row, "span", match.excerpt);
-      button.addEventListener("click", () => {
-        details.open = true;
-        showSlides();
-        const slide = slideRows.get(match.order);
-        slide?.focus({preventScroll: true});
-        slide?.scrollIntoView({block: "nearest"});
-      });
+      button.addEventListener("click", () => openSlide(match.order));
     }
   }
+  return openSlide;
 }
 
 async function request(path, options) {
@@ -209,13 +233,16 @@ async function refreshCatalog() {
   const list = document.querySelector("#catalog-list");
   const feedback = document.querySelector("#catalog-status");
   const offset = catalogOffset;
+  const topic = catalogTopic;
   try {
-    const data = await request(`/api/catalog?offset=${offset}`);
-    if (offset !== catalogOffset) return;
+    const query = new URLSearchParams({offset, q: topic});
+    const data = await request("/api/catalog?" + query);
+    if (offset !== catalogOffset || topic !== catalogTopic) return;
     list.replaceChildren();
     feedback.textContent = data.total
-      ? `В каталоге: ${data.total}. Показано ${offset + 1}–${offset + data.items.length}.`
-      : "Каталог пока пуст.";
+      ? `${topic ? "Найдено" : "В каталоге"}: ${data.total}. Показано ${offset + 1}–${offset + data.items.length}.`
+      : topic ? "В локальном каталоге нет совпадений." : "Каталог пока пуст.";
+    if (data.query_translation) feedback.textContent += ` · Английская формулировка: ${data.query_translation}`;
     for (const item of data.items) {
       const row = append(list, "li", "");
       const link = append(row, "a", item.title);
@@ -224,12 +251,14 @@ async function refreshCatalog() {
         const button = append(row, "button", "Открыть слайды");
         button.addEventListener("click", () => openCached(item.url));
       }
+      if (item.partial) append(row, "p", "Совпала часть слов запроса.");
+      if (item.excerpt) append(row, "p", item.excerpt);
     }
     document.querySelector("#catalog-pages").hidden = data.total <= catalogPageSize;
     document.querySelector("#catalog-prev").disabled = offset === 0;
     document.querySelector("#catalog-next").disabled = offset + data.items.length >= data.total;
   } catch (error) {
-    if (offset === catalogOffset) feedback.textContent = error.message;
+    if (offset === catalogOffset && topic === catalogTopic) feedback.textContent = error.message;
   }
 }
 
@@ -241,21 +270,63 @@ function resetResults() {
   retry.hidden = true;
   retry.disabled = false;
   retryId = undefined;
+  jobEvents.replaceChildren();
+  logPanel.hidden = true;
+  lastEvent = 0;
+}
+
+function updateLog(events = []) {
+  if (!events.length) return;
+  if (logPanel.hidden) {
+    logPanel.hidden = false;
+    logPanel.open = true;
+  }
+  const atBottom = jobEvents.scrollHeight - jobEvents.scrollTop - jobEvents.clientHeight < 28;
+  for (const event of events) {
+    if (event.seq <= lastEvent) continue;
+    const row = append(jobEvents, "li", "");
+    append(row, "time", clock.format(new Date(event.time))).dateTime = event.time;
+    append(row, "span", event.message);
+    lastEvent = event.seq;
+  }
+  if (atBottom) jobEvents.scrollTop = jobEvents.scrollHeight;
 }
 
 function showReport(payload, reportUrl) {
   report = payload;
   if ("indexed" in report) {
-    report.errors.forEach(error => render({...error, title: error.url}));
+    if (report.topics?.length) {
+      const topics = append(results, "ul", "");
+      report.topics.forEach(item => append(topics, "li", `${item.topic}: ${item.indexed}`));
+    }
+    report.errors.forEach(error => render({...error, title: error.topic || error.url}));
     status.textContent = `Сохранено в каталог: ${report.indexed}. Ошибок: ${report.errors.length}.`;
   } else {
     const items = report.results ?? [{url: report.source_url, presentation: report}];
-    items.forEach(render);
+    const overview = report.highlights?.length ? append(results, "article", "") : null;
+    const slidesBySource = new Map(items.map(item => [item.url, render(item)]));
+    if (overview) {
+      overview.className = "highlights";
+      append(overview, "h2", "Ключевые фрагменты");
+      for (const item of report.highlights) {
+        const figure = append(overview, "figure", "");
+        append(figure, "blockquote", item.excerpt);
+        const caption = append(figure, "figcaption", "");
+        const label = `${item.title} · слайд ${item.order}`;
+        const openSlide = slidesBySource.get(item.url);
+        if (openSlide) {
+          append(caption, "button", label).addEventListener("click", () => openSlide(item.order));
+        } else {
+          append(caption, "a", label).href = item.source_url;
+        }
+      }
+    }
     status.textContent = items.length
       ? `Разобрано ${items.filter(item => item.presentation).length} из ${items.length}`
       : "Презентации не найдены.";
   }
   if (report.warning) status.textContent += ` · ${report.warning}`;
+  if (report.query_translation) status.textContent += ` · Английская формулировка: ${report.query_translation}`;
   download.hidden = false;
   for (const [link, format] of [[downloadMarkdown, "markdown"], [downloadHtml, "html"]]) {
     const url = new URL(reportUrl, window.location.href);
@@ -271,14 +342,18 @@ async function watch(id, currentView) {
     let job = await request(`/api/jobs/${id}`);
     await refreshHistory().catch(() => {});
     while (currentView === view && pending(job)) {
+      updateLog(job.events);
       status.textContent = job.state === "queued"
         ? "Задание в очереди."
-        : stages[job.stage] || "Обрабатываем запрос…";
+        : job.stage?.startsWith("collecting:")
+          ? `Пополняем каталог: тема ${job.stage.split(":")[1]}`
+          : stages[job.stage] || "Обрабатываем запрос…";
       await new Promise(resolve => setTimeout(resolve, 750));
       if (currentView !== view) return;
       job = await request(`/api/jobs/${id}`);
     }
     if (currentView !== view) return;
+    updateLog(job.events);
     if (job.state === "failed") {
       status.textContent = job.payload.error;
       if (job.retryable) {
@@ -302,6 +377,8 @@ async function submit(event) {
   const data = Object.fromEntries(new FormData(form));
   if (data.limit) data.limit = Number(data.limit);
   if (form.id === "presentation") data.save = form.elements.save.checked;
+  if (form.id === "topic") data.new_only = form.elements.new_only.checked;
+  if (form.id === "collection") data.topics = data.topics.split(/\r?\n/).map(topic => topic.trim()).filter(Boolean);
   resetResults();
   status.textContent = "Отправляем запрос…";
   submitButtons.forEach(button => button.disabled = true);
@@ -319,7 +396,13 @@ async function submit(event) {
   }
 }
 
-document.querySelectorAll("form").forEach(form => form.addEventListener("submit", submit));
+document.querySelectorAll("form:not(#catalog-search)").forEach(form => form.addEventListener("submit", submit));
+document.querySelector("#catalog-search").addEventListener("submit", event => {
+  event.preventDefault();
+  catalogOffset = 0;
+  catalogTopic = event.currentTarget.elements.q.value.trim();
+  void refreshCatalog();
+});
 retry.addEventListener("click", async () => {
   const currentView = ++view;
   const id = retryId;

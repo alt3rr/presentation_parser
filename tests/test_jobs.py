@@ -34,8 +34,9 @@ class JobStoreTest(unittest.TestCase):
         entered = Event()
         release = Event()
 
-        def parse(topic, limit, *, progress):
+        def parse(topic, limit, *, progress, new_only, log):
             progress("collecting")
+            log(f"Searching for {topic}")
             if topic == "First":
                 entered.set()
                 if not release.wait(3):
@@ -63,6 +64,9 @@ class JobStoreTest(unittest.TestCase):
                 self.assertEqual([call.args[0] for call in mocked_parse.call_args_list], ["First", "Second"])
             with self.open_store(path) as jobs:
                 self.assertEqual(jobs.get(first)["payload"], {"topic": "First"})
+                messages = [event["message"] for event in jobs.get(first)["events"]]
+                self.assertIn("Searching for First", messages)
+                self.assertEqual(messages[-1], "Отчёт сохранён.")
                 self.assertEqual(jobs.recent()[0]["id"], second)
 
     def test_recovers_interrupted_and_waiting_jobs_after_reopen(self):

@@ -7,7 +7,7 @@ import sqlite3
 from threading import Event, Thread
 from uuid import uuid4
 
-from src.catalog import index_catalog, index_presentation, index_site
+from src.catalog import index_catalog, index_presentation, index_site, index_topics
 from src.parser import parse_presentation
 from src.topic import parse_topic
 
@@ -30,6 +30,12 @@ class JobStore:
                     stage TEXT, payload TEXT, request TEXT, attempts INTEGER NOT NULL DEFAULT 0
                 )
             """)
+            database.execute("""
+                CREATE TABLE IF NOT EXISTS job_events (
+                    seq INTEGER PRIMARY KEY, job_id TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL
+                )
+            """)
+            database.execute("CREATE INDEX IF NOT EXISTS job_events_by_job ON job_events(job_id, seq)")
             columns = {row["name"] for row in database.execute("PRAGMA table_info(jobs)")}
             if "request" not in columns:
                 database.execute("ALTER TABLE jobs ADD COLUMN request TEXT")
@@ -71,6 +77,7 @@ class JobStore:
                 "INSERT INTO jobs(id, label, state, request) VALUES (?, ?, 'queued', ?)",
                 (job_id, label, json.dumps(request, ensure_ascii=False)),
             )
+            self.insert_event(database, job_id, "Задание добавлено в очередь.")
         self.wake.set()
         return job_id
 
@@ -114,21 +121,35 @@ class JobStore:
             with closing(self.connect()) as database, database:
                 database.execute("UPDATE jobs SET stage = ? WHERE id = ?", (stage, job_id))
 
+        def log(message):
+            with closing(self.connect()) as database, database:
+                self.insert_event(database, job_id, message)
+
+        log("Началась обработка задания.")
         try:
             if request["kind"] == "topic":
-                payload = parse_topic(request["topic"], request["limit"], progress=set_stage)
+                payload = parse_topic(
+                    request["topic"], request["limit"], progress=set_stage,
+                    new_only=request.get("new_only", False), log=log,
+                )
             elif request["kind"] == "collection":
                 set_stage("collecting")
-                payload = index_catalog(request["limit"], request.get("topic"), skip_cached=True)
-                payload.pop("discovered", None)
+                if request.get("topics"):
+                    payload = index_topics(request["topics"], request["limit"], progress=set_stage)
+                else:
+                    payload = index_catalog(request["limit"], request.get("topic"), skip_cached=True)
+                    payload.pop("discovered", None)
             elif request["kind"] == "site":
                 set_stage("collecting")
                 payload = index_site(request["url"], request["limit"])
             else:
                 set_stage("collecting")
+                log("Проверяем ссылку и загружаем исходную презентацию.")
                 payload = parse_presentation(request["url"])
+                log(f"Разобрано слайдов: {len(payload['slides'])}.")
                 if request.get("save"):
                     index_presentation(payload)
+                    log("Презентация добавлена в локальный каталог.")
             state = "completed"
         except Exception as error:
             state = "failed"
@@ -138,6 +159,18 @@ class JobStore:
                 "UPDATE jobs SET state = ?, stage = NULL, payload = ? WHERE id = ?",
                 (state, json.dumps(payload, ensure_ascii=False), job_id),
             )
+            if state == "failed":
+                self.insert_event(database, job_id, f"Задание завершилось ошибкой: {payload['error']}")
+            else:
+                self.insert_event(database, job_id, "Отчёт сохранён.")
+
+    @staticmethod
+    def insert_event(database, job_id, message):
+        display_text = " ".join(message.split())[:600]
+        database.execute("""
+            INSERT INTO job_events(job_id, time, message)
+            VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?)
+        """, (job_id, display_text))
 
     def get(self, job_id):
         with closing(self.connect()) as database:
@@ -148,9 +181,13 @@ class JobStore:
                 FROM jobs WHERE id = ?
                 """, (job_id,)
             ).fetchone()
-        if row is None:
-            return None
-        job = dict(row)
+            if row is None:
+                return None
+            job = dict(row)
+            events = database.execute(
+                "SELECT seq, time, message FROM job_events WHERE job_id = ? ORDER BY seq", (job_id,)
+            )
+            job["events"] = [dict(event) for event in events]
         job["payload"] = json.loads(job["payload"]) if job["payload"] else None
         return job
 

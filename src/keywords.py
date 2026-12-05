@@ -2,8 +2,13 @@
 
 import re
 
+from src.translation import english_topic
 
-STOP_WORDS = {"что", "такое", "это", "про", "о", "об", "the", "what", "is", "about"}
+
+STOP_WORDS = {
+    "что", "такое", "это", "про", "о", "об", "в", "на", "и", "для", "как", "объясни",
+    "a", "an", "the", "what", "is", "are", "about", "of", "and", "in", "for", "how", "to", "explain",
+}
 OOP_WORDS = {"ооп", "oop"}
 
 
@@ -21,6 +26,13 @@ def topic_groups(topic):
             ("ооп", "oop", "object oriented programming"),
         ]
     return [(word,) for word in words]
+
+
+def topic_variants(topic):
+    translated = english_topic(topic)
+    if translated and topic_terms(translated) and set(topic_terms(translated)) != set(topic_terms(topic)):
+        return (topic, translated)
+    return (topic,)
 
 
 def topic_patterns(topic):

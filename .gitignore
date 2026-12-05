@@ -8,3 +8,5 @@ topic-results.html
 presentation-index.sqlite3*
 presentation-jobs.sqlite3*
 PROJECT_STATUS.md
+.venv/
+.models/

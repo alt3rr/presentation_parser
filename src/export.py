@@ -34,6 +34,9 @@ def deck_lines(deck, level, matches=()):
     for slide in deck["slides"]:
         yield f"{heading}# Слайд {slide['order']}"
         yield ""
+        if slide.get("page_url"):
+            yield link("Страница PDF", slide["page_url"])
+            yield ""
         if slide.get("text_source") == "ocr":
             yield "Распознано с изображения."
             yield ""
@@ -50,6 +53,16 @@ def to_markdown(report):
         lines = list(deck_lines(report, 1))
     elif "results" in report:
         lines = [f"# {plain(report['topic'])}", ""]
+        if report.get("query_translation"):
+            lines.extend([f"Английская формулировка: {plain(report['query_translation'])}", ""])
+        if report.get("highlights"):
+            lines.extend(["## Ключевые фрагменты", ""])
+            for item in report["highlights"]:
+                source = link("Источник", item["source_url"])
+                lines.extend([
+                    f"> {plain(item['excerpt'])}", "",
+                    f"{plain(item['title'])} · слайд {item['order']} · {source}", "",
+                ])
         for item in report["results"]:
             if "presentation" in item:
                 lines.extend(deck_lines(item["presentation"], 2, item.get("matches", ())))
@@ -63,8 +76,11 @@ def to_markdown(report):
             lines.extend(["Презентации не найдены.", ""])
     else:
         lines = ["# Пополнение каталога", "", f"Сохранено презентаций: {report['indexed']}.", ""]
+        for item in report.get("topics", ()):
+            lines.append(f"- {plain(item['topic'])}: {item['indexed']}")
         for error in report["errors"]:
-            lines.append(f"- {link('Источник', error['url'])}: {plain(error['error'])}")
+            label = link("Источник", error["url"]) if error.get("url") else plain(error.get("topic", "Поиск"))
+            lines.append(f"- {label}: {plain(error['error'])}")
     if report.get("warning"):
         lines.extend(["", f"Предупреждение: {plain(report['warning'])}"])
     return "\n".join(lines).rstrip() + "\n"
@@ -93,6 +109,8 @@ def html_deck(deck, prefix, matches=(), heading=True):
     for slide in deck["slides"]:
         order = int(slide["order"])
         parts.append(f'<article id="{prefix}-slide-{order}"><h3>Слайд {order}</h3>')
+        if slide.get("page_url"):
+            parts.append(f"<p>{html_link('Страница PDF', slide['page_url'])}</p>")
         if slide.get("text_source") == "ocr":
             parts.append("<p><small>Распознано с изображения</small></p>")
         parts.append(f'<p class="slide-text">{escape(slide["content"]) or "Текст недоступен."}</p>')
@@ -114,6 +132,27 @@ def to_html(report):
     elif "results" in report:
         title = report["topic"]
         content = []
+        if report.get("query_translation"):
+            content.append(f"<p>Английская формулировка: {escape(report['query_translation'])}</p>")
+        if report.get("highlights"):
+            slide_links = {
+                item["url"]: number for number, item in enumerate(report["results"], start=1)
+                if "presentation" in item
+            }
+            content.append("<section><h2>Ключевые фрагменты</h2>")
+            for item in report["highlights"]:
+                number = slide_links.get(item["url"])
+                order = int(item["order"])
+                label = f"{item['title']} · слайд {order}"
+                target = (
+                    f'<a href="#deck-{number}-slide-{order}">{escape(label)}</a>'
+                    if number else html_link(label, item["source_url"])
+                )
+                content.append(
+                    f"<figure><blockquote>{escape(item['excerpt'])}</blockquote>"
+                    f"<figcaption>{target} · {html_link('Источник', item['source_url'])}</figcaption></figure>"
+                )
+            content.append("</section>")
         if report["results"]:
             content.append('<nav aria-label="Презентации"><ul>')
             for number, item in enumerate(report["results"], start=1):
@@ -135,8 +174,11 @@ def to_html(report):
     else:
         title = "Пополнение каталога"
         content = [f"<p>Сохранено презентаций: {int(report['indexed'])}.</p>"]
+        for item in report.get("topics", ()):
+            content.append(f"<p>{escape(item['topic'])}: {int(item['indexed'])}</p>")
         for error in report["errors"]:
-            content.append(f"<p>{html_link('Источник', error['url'])}: {escape(error['error'])}</p>")
+            label = html_link("Источник", error["url"]) if error.get("url") else escape(error.get("topic", "Поиск"))
+            content.append(f"<p>{label}: {escape(error['error'])}</p>")
     if report.get("warning"):
         content.append(f"<p>Предупреждение: {escape(report['warning'])}</p>")
     body = "\n".join(content)
@@ -154,6 +196,8 @@ a {{color:#12593d;overflow-wrap:anywhere}}
 section {{margin-top:2rem}}
 article {{background:white;border:1px solid #d5ded4;border-radius:.5rem;padding:1rem;margin:1rem 0}}
 article h3 {{margin-top:0}} .slide-text {{white-space:pre-wrap;overflow-wrap:anywhere}}
+figure {{margin:1rem 0}} blockquote {{margin:0;border-left:3px solid #12593d;padding-left:1rem}}
+figcaption {{font-size:.875rem;margin-top:.25rem}}
 :target {{outline:2px solid #12593d;outline-offset:3px}}
 @media print {{body,article {{background:white}} main {{padding:0}} article {{break-inside:avoid}}}}
 </style>

@@ -46,7 +46,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self.send_json(400, {"error": "Некорректная страница каталога."})
                 return
-            self.send_json(200, catalog_page(offset))
+            topic = query.get("q", [""])[0].strip()
+            if len(topic) > 250 or topic and not topic_terms(topic):
+                self.send_json(400, {"error": "Укажи поисковый запрос длиной до 250 символов."})
+                return
+            self.send_json(200, catalog_page(offset, topic=topic))
         elif address.path == "/api/catalog/presentation":
             url = query.get("url", [""])[0]
             deck = cached_presentation(url)
@@ -116,9 +120,18 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.rsplit("/", 1)[-1]
                 if (kind == "topic" or topic) and not topic_terms(topic):
                     raise ValueError("Укажи тему для поиска.")
+                topics = request.get("topics", [])
+                if not isinstance(topics, list) or len(topics) > 8 or any(
+                    not isinstance(item, str) or len(item) > 250 or not topic_terms(item) for item in topics
+                ):
+                    raise ValueError("Укажи не более восьми тем длиной до 250 символов.")
+                new_only = request.get("new_only", False)
+                if type(new_only) is not bool:
+                    raise ValueError("Некорректный режим поиска.")
+                label = ", ".join(topics) if kind == "collection" and topics else topic or "Общий каталог"
                 job_id = self.server.jobs.enqueue(
-                    topic or "Общий каталог",
-                    {"kind": kind, "topic": topic or None, "limit": limit},
+                    label, {"kind": kind, "topic": topic or None, "limit": limit,
+                            "topics": topics, "new_only": new_only},
                 )
             elif self.path == "/api/site":
                 url, limit = request.get("url"), request.get("limit", 5)

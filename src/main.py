@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
 
-from src.catalog import index_catalog, index_site, index_url, index_web
+from src.catalog import index_catalog, index_site, index_topics, index_url, index_web
 from src.export import to_html, to_markdown
 from src.parser import parse_presentation
 from src.search import search_presentations
@@ -52,9 +52,11 @@ def main():
     source.add_argument("--url", help="Add one supported presentation to the local index.")
     source.add_argument("--site", help="Discover Reveal.js decks linked from a public index page.")
     source.add_argument("--web", metavar="TOPIC", help="Discover presentations in public web results.")
+    source.add_argument("--topics", metavar="TOPIC", action="append", help="Collect new decks for several topics. Repeat this option.")
     topic = commands.add_parser("parse-topic", help="Find and parse presentations by topic.")
     topic.add_argument("topic")
     topic.add_argument("--limit", type=int, default=5)
+    topic.add_argument("--new", action="store_true", help="Find presentations that are not already in the catalog.")
     topic.add_argument("--output", type=Path)
     for command in (parse, topic):
         command.add_argument("--format", choices=REPORT_FORMATS, default="json")
@@ -68,6 +70,11 @@ def main():
                 report = index_site(args.site, args.limit)
             elif args.web:
                 report = {"indexed": len(index_web(args.web, args.limit)), "errors": []}
+            elif args.topics:
+                report = index_topics(
+                    args.topics, args.limit,
+                    progress=lambda stage: print(f"Collecting topic {stage.split(':', 1)[1]}", file=sys.stderr),
+                )
             else:
                 report = index_catalog(args.limit, args.topic)
             report.pop("discovered", None)
@@ -78,7 +85,7 @@ def main():
             print(json.dumps(results, indent=2))
             return 0
         if args.command == "parse-topic":
-            report = parse_topic(args.topic, args.limit)
+            report = parse_topic(args.topic, args.limit, new_only=args.new)
             extension = REPORT_FORMATS[args.format]
             output = args.output or Path(f"topic-results.{extension}")
             save_report(output, report, args.format)

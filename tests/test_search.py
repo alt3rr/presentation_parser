@@ -3,12 +3,29 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from src.catalog import cached_presentation, catalog_page, index_catalog, open_index, save_deck
+from src.catalog import cached_presentation, catalog_page, index_catalog, index_topics, open_index, save_deck
 from contextlib import closing
 from src.search import search_presentations
 
 
 class SearchTest(unittest.TestCase):
+    def test_batch_collection_keeps_going_when_a_provider_fails(self):
+        stages = []
+        with (
+            patch("src.catalog.saved_urls", return_value={"https://example.org/old"}),
+            patch("src.catalog.index_web", side_effect=[OSError("unavailable"), [{}, {}]]) as web,
+            patch("src.catalog.index_catalog", return_value={"indexed": 1, "errors": []}) as platform,
+        ):
+            report = index_topics(["Python", "Python", "Linear algebra"], 2, progress=stages.append)
+        self.assertEqual(report, {
+            "indexed": 3,
+            "topics": [{"topic": "Python", "indexed": 1}, {"topic": "Linear algebra", "indexed": 2}],
+            "errors": [{"topic": "Python", "error": "unavailable"}],
+        })
+        self.assertEqual(stages, ["collecting:1/2", "collecting:2/2"])
+        self.assertEqual(web.call_count, 2)
+        platform.assert_called_once_with(2, "Python", skip_cached=True)
+
     def test_indexes_deck_links_and_searches_local_slide_content(self):
         html = """
             <a class="deck-preview-link" href="/author/example">Deck</a>
@@ -41,6 +58,7 @@ class SearchTest(unittest.TestCase):
         url = "https://speakerdeck.com/author/oop"
         html = '<a class="deck-preview-link" href="/author/oop">OOP</a>'
         deck = {
+            "source_url": url,
             "title": "Object-Oriented Programming",
             "slides": [{"content": "Classes and objects"}],
         }
@@ -67,7 +85,8 @@ class SearchTest(unittest.TestCase):
             <a class="deck-preview-link" href="/author/failed">Duplicate</a>
             <a class="deck-preview-link" href="/author/working">Working</a>
         """
-        deck = {"title": "Working", "slides": [{"content": "Python"}]}
+        deck = {"source_url": "https://speakerdeck.com/author/working", "title": "Working",
+                "slides": [{"content": "Python"}]}
         with TemporaryDirectory() as directory:
             with (
                 patch("src.catalog.DATABASE", Path(directory) / "index.sqlite3"),
@@ -90,6 +109,14 @@ class SearchTest(unittest.TestCase):
                         "title": "Workshop", "slides": [{"content": "We cover Python and recursion."}],
                     })
                 results = search_presentations("Python recursion", 2)
+                page = catalog_page(0, limit=1, topic="Python recursion")
+                self.assertEqual(page["total"], 2)
+                self.assertEqual(page["items"][0]["url"], root + "full")
+                self.assertIn("recursion", page["items"][0]["excerpt"])
+                self.assertFalse(page["items"][0]["partial"])
+                partial = catalog_page(1, limit=1, topic="Python recursion")["items"][0]
+                self.assertEqual(partial["url"], root + "partial")
+                self.assertTrue(partial["partial"])
         self.assertEqual([item["url"] for item in results], [root + "full", root + "partial"])
 
     def test_collection_adds_new_decks_and_catalog_pages_saved_reports(self):

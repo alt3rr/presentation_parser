@@ -26,7 +26,7 @@ class TopicTest(unittest.TestCase):
                 database.is_file.return_value = bool(candidates)
                 self.assertEqual(main(), expected_status)
             if candidates:
-                search.assert_called_once_with("Python basics", 3)
+                search.assert_called_once_with("Python basics", 20)
             else:
                 search.assert_not_called()
             index.assert_called_once_with(
@@ -71,7 +71,7 @@ class TopicTest(unittest.TestCase):
         with (
             patch("src.topic.catalog.DATABASE") as database,
             patch("src.topic.search_presentations", return_value=[local]),
-            patch("src.topic.catalog.cached_presentation", return_value={"slides": []}),
+            patch("src.topic.catalog.cached_presentation", return_value={"title": "Kotlin", "slides": []}),
             patch("src.topic.catalog.index_web", return_value=[]),
             patch("src.topic.catalog.index_catalog", return_value={"errors": [], "discovered": [remote]}) as collect,
         ):
@@ -81,6 +81,49 @@ class TopicTest(unittest.TestCase):
             collect.side_effect = OSError("network unavailable")
             partial = parse_topic("Kotlin", 2)
 
-        self.assertEqual(report["results"], [{**local, "presentation": {"slides": []}}, remote])
-        self.assertEqual(partial["results"], [{**local, "presentation": {"slides": []}}])
+        self.assertEqual(report["results"], [{**local, "presentation": {"title": "Kotlin", "slides": []}}, remote])
+        self.assertEqual(partial["results"], [{**local, "presentation": {"title": "Kotlin", "slides": []}}])
         self.assertEqual(partial["warning"], "network unavailable")
+
+    def test_new_only_excludes_saved_presentations_without_reading_local_results(self):
+        cached_url = "https://speakerdeck.com/demo/old"
+        remote = {
+            "title": "Fresh lecture",
+            "url": "https://courses.example.org/fresh.pdf",
+            "presentation": {"slides": [{"order": 1, "content": "Kotlin functions"}]},
+        }
+        with (
+            patch("src.topic.search_presentations") as local,
+            patch("src.topic.catalog.saved_urls", return_value={cached_url}),
+            patch("src.topic.catalog.index_web", return_value=[remote]) as index,
+            patch("src.topic.catalog.index_catalog") as fallback,
+        ):
+            report = parse_topic("Kotlin", 1, new_only=True)
+        local.assert_not_called()
+        fallback.assert_not_called()
+        index.assert_called_once_with("Kotlin", 1, exclude={cached_url})
+        self.assertEqual(report["results"][0]["url"], remote["url"])
+
+    def test_loose_catalog_hits_do_not_block_web_search(self):
+        candidate = {"url": "https://speakerdeck.com/demo/unrelated", "title": "Computer history"}
+        deck = {
+            "title": "Computer history", "source_url": candidate["url"],
+            "slides": [
+                {"order": 1, "content": "The history of hardware begins with early mechanical computers."},
+                {"order": 2, "content": "See the workshop schedule in Russia."},
+            ],
+        }
+        messages = []
+        with (
+            patch("src.topic.catalog.DATABASE") as database,
+            patch("src.topic.search_presentations", return_value=[candidate]),
+            patch("src.topic.catalog.cached_presentation", return_value=deck),
+            patch("src.topic.catalog.index_web", return_value=[]) as index,
+            patch("src.topic.catalog.index_catalog", return_value={"errors": [], "discovered": []}),
+        ):
+            database.is_file.return_value = True
+            report = parse_topic("history of Russia", 1, log=messages.append)
+        self.assertEqual(report["results"], [])
+        index.assert_called_once_with("history of Russia", 1, exclude={candidate["url"]}, log=unittest.mock.ANY)
+        self.assertTrue(any("Пропущено:" in message for message in messages))
+        self.assertIn("Ищем в интернете. Нужно ещё: 1.", messages)
