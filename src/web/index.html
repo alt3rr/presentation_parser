@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Парсер презентаций</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172620; background: #f2f5ef; }
+  body { margin: 0; }
+  main { max-width: 900px; margin: auto; padding: 64px 24px; }
+  h1 { font-size: clamp(2rem, 5vw, 3.5rem); letter-spacing: -.05em; margin: 0 0 30px; }
+  .forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  form, article { background: white; border: 1px solid #d5ded4; border-radius: 12px; padding: 20px; }
+  form { display: grid; gap: 12px; align-content: start; }
+  label { display: grid; gap: 6px; font-weight: 600; }
+  input, button { font: inherit; border-radius: 6px; padding: 9px 12px; }
+  input { min-width: 0; border: 1px solid #aebdb2; }
+  button { border: 0; background: #12593d; color: white; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  #results { display: grid; gap: 12px; margin: 16px 0; }
+  h2 { margin: 0 0 8px; font-size: 1.15rem; }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; }
+  img { display: block; max-width: min(100%, 560px); border-radius: 6px; }
+  li { margin-bottom: 12px; }
+  a { color: #12593d; }
+  #history { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
+  #history button { color: #12593d; background: white; border: 1px solid #d5ded4; text-align: left; }
+  .checkbox { display: flex; align-items: center; gap: 8px; }
+  #catalog { margin-top: 32px; }
+  #catalog-list { padding-left: 20px; }
+  #catalog-list button { padding: 4px 8px; margin-left: 8px; }
+  .pagination { display: flex; align-items: center; gap: 10px; }
+  .pagination[hidden] { display: none; }
+  #catalog form { margin-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Парсер презентаций</h1>
+<div class="forms">
+  <form id="topic">
+    <label>Тема<input name="topic" required placeholder="Python для начинающих"></label>
+    <label>Число презентаций<input name="limit" type="number" min="1" max="20" value="3" required></label>
+    <button>Найти и разобрать</button>
+  </form>
+  <form id="presentation">
+    <label>Ссылка на презентацию<input name="url" type="url" required placeholder="Speaker Deck или Reveal.js"></label>
+    <label class="checkbox"><input name="save" type="checkbox" checked>Добавить в локальный поиск</label>
+    <button>Разобрать презентацию</button>
+  </form>
+</div>
+<p id="status" role="status"></p>
+<section id="results" aria-label="Результаты"></section>
+<button id="download" type="button" hidden>Скачать JSON</button>
+<a id="download-markdown" hidden>Скачать Markdown</a>
+<button id="retry" type="button" hidden>Повторить задание</button>
+<section id="recent" hidden>
+  <h2>Последние задания</h2>
+  <ul id="history"></ul>
+</section>
+<section id="catalog">
+  <h2>Локальный каталог</h2>
+  <p id="catalog-status" role="status"></p>
+  <ul id="catalog-list"></ul>
+  <div class="pagination" id="catalog-pages" hidden>
+    <button id="catalog-prev" type="button">Назад</button>
+    <button id="catalog-next" type="button">Вперёд</button>
+  </div>
+  <form id="collection">
+    <label>Тема пополнения<input name="topic" placeholder="Оставь пустым для рубрики Programming"></label>
+    <label>Число презентаций<input name="limit" type="number" min="1" max="20" value="5" required></label>
+    <button>Пополнить каталог</button>
+  </form>
+</section>
+</main>
+<script>
+const status = document.querySelector("#status");
+const results = document.querySelector("#results");
+const download = document.querySelector("#download");
+const downloadMarkdown = document.querySelector("#download-markdown");
+const retry = document.querySelector("#retry");
+const historyList = document.querySelector("#history");
+const recent = document.querySelector("#recent");
+const submitButtons = document.querySelectorAll("form button");
+let report;
+let retryId;
+let view = 0;
+let catalogOffset = 0;
+const catalogPageSize = 20;
+const stages = {starting: "Начинаем обработку…", searching: "Поиск в локальном каталоге…", collecting: "Загрузка презентаций…"};
+const states = {queued: "В очереди", running: "В работе", completed: "Завершено", failed: "Ошибка"};
+const pending = job => job.state === "queued" || job.state === "running";
+
+function append(parent, tag, text) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+
+function render(item) {
+  const article = append(results, "article", "");
+  append(article, "h2", item.presentation?.title || item.title);
+  const source = append(article, "a", "Открыть источник");
+  source.href = item.url;
+  if (item.error) {
+    append(article, "p", item.error);
+    return;
+  }
+  const ocr = item.presentation.ocr;
+  if (ocr) {
+    append(article, "p", ocr.unavailable
+      ? "Локальное распознавание текста недоступно."
+      : `Распознано с изображений: ${ocr.recognized} из ${ocr.attempted}. Ошибок: ${ocr.failed}.`);
+  }
+  const details = append(article, "details", "");
+  append(details, "summary", `Слайды (${item.presentation.slides.length})`);
+  details.addEventListener("toggle", () => {
+    if (!details.open || details.querySelector("ol")) return;
+    const list = append(details, "ol", "");
+    for (const slide of item.presentation.slides) {
+      const row = append(list, "li", "");
+      if (slide.text_source === "ocr") append(row, "small", "Текст распознан с изображения");
+      if (slide.content) append(row, "p", slide.content);
+      for (const url of slide.images) {
+        const image = append(row, "img", "");
+        image.src = url;
+        image.alt = `Слайд ${slide.order}`;
+        image.loading = "lazy";
+      }
+    }
+  });
+}
+
+async function request(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+async function refreshHistory() {
+  const jobs = await request("/api/jobs");
+  historyList.replaceChildren();
+  recent.hidden = !jobs.length;
+  for (const job of jobs) {
+    const row = append(historyList, "li", "");
+    const button = append(row, "button", `${job.label} · ${states[job.state]}`);
+    button.addEventListener("click", () => watch(job.id, ++view));
+  }
+  return jobs;
+}
+
+async function openCached(url) {
+  const currentView = ++view;
+  resetResults();
+  status.textContent = "Открываем сохранённую презентацию…";
+  try {
+    const path = `/api/catalog/presentation?url=${encodeURIComponent(url)}`;
+    const deck = await request(path);
+    if (currentView !== view) return;
+    showReport(deck, path + "&format=markdown");
+    status.scrollIntoView({block: "nearest"});
+  } catch (error) {
+    if (currentView === view) status.textContent = error.message;
+  }
+}
+
+async function refreshCatalog() {
+  const list = document.querySelector("#catalog-list");
+  const feedback = document.querySelector("#catalog-status");
+  const offset = catalogOffset;
+  try {
+    const data = await request(`/api/catalog?offset=${offset}`);
+    if (offset !== catalogOffset) return;
+    list.replaceChildren();
+    feedback.textContent = data.total
+      ? `В каталоге: ${data.total}. Показано ${offset + 1}–${offset + data.items.length}.`
+      : "Каталог пока пуст.";
+    for (const item of data.items) {
+      const row = append(list, "li", "");
+      const link = append(row, "a", item.title);
+      link.href = item.url;
+      if (item.cached) {
+        const button = append(row, "button", "Открыть слайды");
+        button.addEventListener("click", () => openCached(item.url));
+      }
+    }
+    document.querySelector("#catalog-pages").hidden = data.total <= catalogPageSize;
+    document.querySelector("#catalog-prev").disabled = offset === 0;
+    document.querySelector("#catalog-next").disabled = offset + data.items.length >= data.total;
+  } catch (error) {
+    if (offset === catalogOffset) feedback.textContent = error.message;
+  }
+}
+
+function resetResults() {
+  results.replaceChildren();
+  download.hidden = true;
+  downloadMarkdown.hidden = true;
+  retry.hidden = true;
+  retry.disabled = false;
+  retryId = undefined;
+}
+
+function showReport(payload, markdownUrl) {
+  report = payload;
+  if ("indexed" in report) {
+    report.errors.forEach(error => render({...error, title: error.url}));
+    status.textContent = `Сохранено в каталог: ${report.indexed}. Ошибок: ${report.errors.length}.`;
+  } else {
+    const items = report.results ?? [{url: report.source_url, presentation: report}];
+    items.forEach(render);
+    status.textContent = items.length
+      ? `Разобрано ${items.filter(item => item.presentation).length} из ${items.length}`
+      : "Презентации не найдены.";
+  }
+  if (report.warning) status.textContent += ` · ${report.warning}`;
+  download.hidden = false;
+  downloadMarkdown.href = markdownUrl;
+  downloadMarkdown.hidden = false;
+}
+
+async function watch(id, currentView) {
+  resetResults();
+  try {
+    let job = await request(`/api/jobs/${id}`);
+    await refreshHistory().catch(() => {});
+    while (currentView === view && pending(job)) {
+      status.textContent = job.state === "queued"
+        ? "Задание в очереди."
+        : stages[job.stage] || "Обрабатываем запрос…";
+      await new Promise(resolve => setTimeout(resolve, 750));
+      if (currentView !== view) return;
+      job = await request(`/api/jobs/${id}`);
+    }
+    if (currentView !== view) return;
+    if (job.state === "failed") {
+      status.textContent = job.payload.error;
+      if (job.retryable) {
+        retryId = job.id;
+        retry.hidden = false;
+      }
+      return;
+    }
+    showReport(job.payload, `/api/jobs/${encodeURIComponent(id)}?format=markdown`);
+  } catch (error) {
+    if (currentView === view) status.textContent = error.message;
+  } finally {
+    await Promise.all([refreshHistory().catch(() => {}), refreshCatalog()]);
+  }
+}
+
+async function submit(event) {
+  event.preventDefault();
+  const currentView = ++view;
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form));
+  if (data.limit) data.limit = Number(data.limit);
+  if (form.id === "presentation") data.save = form.elements.save.checked;
+  resetResults();
+  status.textContent = "Отправляем запрос…";
+  submitButtons.forEach(button => button.disabled = true);
+  try {
+    const job = await request(`/api/${form.id}`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(data)
+    });
+    if (currentView === view) void watch(job.id, currentView);
+  } catch (error) {
+    if (currentView === view) status.textContent = error.message;
+  } finally {
+    submitButtons.forEach(button => button.disabled = false);
+  }
+}
+
+document.querySelectorAll("form").forEach(form => form.addEventListener("submit", submit));
+retry.addEventListener("click", async () => {
+  const currentView = ++view;
+  const id = retryId;
+  retry.disabled = true;
+  try {
+    const job = await request(`/api/jobs/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"}
+    });
+    if (currentView === view) void watch(job.id, currentView);
+  } catch (error) {
+    if (currentView === view) {
+      status.textContent = error.message;
+      retry.disabled = false;
+    }
+  }
+});
+for (const [id, delta] of [["catalog-prev", -catalogPageSize], ["catalog-next", catalogPageSize]]) {
+  document.querySelector(`#${id}`).addEventListener("click", () => {
+    document.querySelector("#catalog-prev").disabled = true;
+    document.querySelector("#catalog-next").disabled = true;
+    catalogOffset += delta;
+    void refreshCatalog();
+  });
+}
+void refreshCatalog();
+refreshHistory().then(jobs => {
+  const activeJob = jobs.find(job => job.state === "running") || jobs.find(pending);
+  if (!view && activeJob) watch(activeJob.id, ++view);
+}).catch(error => {
+  if (!view) status.textContent = error.message;
+});
+download.addEventListener("click", () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], {type: "application/json"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "indexed" in report ? "catalog-report.json"
+    : report.results ? "topic-results.json" : "presentation.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+</script>
+</body>
+</html>

@@ -2,10 +2,8 @@
 
 from urllib.parse import urlsplit
 
-from src.adapters import speakerdeck
-
-
-ADAPTERS = {"speakerdeck.com": speakerdeck}
+from src.adapters import reveal, speakerdeck
+from src.ocr import enrich
 
 
 def parse_presentation(url):
@@ -13,9 +11,8 @@ def parse_presentation(url):
     if source.scheme != "https" or not source.netloc:
         raise ValueError("Expected a public HTTPS presentation URL.")
 
-    adapter = ADAPTERS.get(source.netloc.lower())
-    if adapter is None:
-        supported = ", ".join(sorted(ADAPTERS))
-        raise ValueError(f"Unsupported presentation source. Supported hosts: {supported}.")
-
-    return adapter.parse(url)
+    if source.netloc.lower() == "speakerdeck.com":
+        return enrich(speakerdeck.parse(url))
+    if reveal.matches(url):
+        return enrich(reveal.parse(url))
+    raise ValueError("Supported sources: Speaker Deck and Reveal.js on GitHub Pages or revealjs.com.")

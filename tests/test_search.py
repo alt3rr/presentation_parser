@@ -1,41 +1,116 @@
-import json
-import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
 
+from src.catalog import cached_presentation, catalog_page, index_catalog, open_index, save_deck
+from contextlib import closing
 from src.search import search_presentations
 
 
 class SearchTest(unittest.TestCase):
-    def test_keeps_unique_presentation_urls_in_search_order(self):
-        payload = {"web": {"results": [
-            {"title": "First", "url": "https://speakerdeck.com/author/first?ref=search"},
-            {"title": "Duplicate", "url": "https://speakerdeck.com/author/first/"},
-            {"title": "Profile", "url": "https://speakerdeck.com/author"},
-            {"title": "Other site", "url": "https://example.com/author/unsupported"},
-            {"title": "Second", "url": "https://speakerdeck.com/author/second"},
-            {"title": "Third", "url": "https://speakerdeck.com/author/third"},
-        ]}}
-        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-key"}):
-            with patch("src.search.fetch_text", return_value=json.dumps(payload)) as fetch:
-                results = search_presentations("Python basics", limit=2)
+    def test_indexes_deck_links_and_searches_local_slide_content(self):
+        html = """
+            <a class="deck-preview-link" href="/author/example">Deck</a>
+            <a class="deck-preview-link" href="/author/example/">Duplicate</a>
+            <a class="deck-preview-link" href="https://example.com/author/other">Other site</a>
+        """
+        deck = {"title": "Design", "slides": [{"content": "Инкапсуляция в Python"}]}
+        with TemporaryDirectory() as directory:
+            with (
+                patch("src.catalog.DATABASE", Path(directory) / "index.sqlite3"),
+                patch("src.catalog.fetch_text", return_value=html) as fetch,
+                patch("src.catalog.speakerdeck.parse", return_value=deck) as parse,
+            ):
+                self.assertEqual(index_catalog(5)["indexed"], 1)
+                self.assertEqual(index_catalog(5)["indexed"], 1)
+                self.assertEqual(search_presentations("Что такое инкапсуляция?"), [
+                    {"title": "Design", "url": "https://speakerdeck.com/author/example"},
+                ])
+                self.assertEqual(search_presentations("Kotlin"), [])
+                self.assertEqual(parse.call_count, 2)
+                self.assertEqual(fetch.call_count, 2)
 
-        self.assertEqual(results, [
-            {"title": "First", "url": "https://speakerdeck.com/author/first"},
-            {"title": "Second", "url": "https://speakerdeck.com/author/second"},
-        ])
-        request, source = fetch.call_args.args
-        self.assertEqual(source, "Brave Search")
-        self.assertEqual(request.get_header("X-subscription-token"), "test-key")
-        self.assertEqual(
-            parse_qs(urlsplit(request.full_url).query)["q"],
-            ["Python basics (site:speakerdeck.com)"],
-        )
+    def test_missing_index_explains_how_to_fill_it(self):
+        with TemporaryDirectory() as directory:
+            with patch("src.catalog.DATABASE", Path(directory) / "missing.sqlite3"):
+                with self.assertRaisesRegex(ValueError, "python -m src.main index"):
+                    search_presentations("Python")
 
-    def test_missing_key_fails_before_network_request(self):
-        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": ""}):
-            with patch("src.search.fetch_text") as fetch:
-                with self.assertRaisesRegex(ValueError, "BRAVE_SEARCH_API_KEY"):
-                    search_presentations("Python basics")
-        fetch.assert_not_called()
+    def test_oop_query_collects_and_finds_an_english_deck(self):
+        url = "https://speakerdeck.com/author/oop"
+        html = '<a class="deck-preview-link" href="/author/oop">OOP</a>'
+        deck = {
+            "title": "Object-Oriented Programming",
+            "slides": [{"content": "Classes and objects"}],
+        }
+        with TemporaryDirectory() as directory:
+            with (
+                patch("src.catalog.DATABASE", Path(directory) / "index.sqlite3"),
+                patch("src.catalog.fetch_text", return_value=html) as fetch,
+                patch("src.catalog.speakerdeck.parse", return_value=deck),
+            ):
+                index_catalog(3, "что такое ООП")
+                self.assertEqual(search_presentations("что такое ООП"), [
+                    {"url": url, "title": deck["title"]},
+                ])
+                self.assertEqual(cached_presentation(url), deck)
+                self.assertIn("q=object-oriented+programming", fetch.call_args.args[0])
+
+    def test_collection_follows_next_page_after_duplicates_and_failed_download(self):
+        first = """
+            <a class="deck-preview-link" href="/author/excluded">Excluded</a>
+            <a class="deck-preview-link" href="/author/failed">Failed</a>
+            <a rel="next" href="?q=python&amp;page=2">Next</a>
+        """
+        second = """
+            <a class="deck-preview-link" href="/author/failed">Duplicate</a>
+            <a class="deck-preview-link" href="/author/working">Working</a>
+        """
+        deck = {"title": "Working", "slides": [{"content": "Python"}]}
+        with TemporaryDirectory() as directory:
+            with (
+                patch("src.catalog.DATABASE", Path(directory) / "index.sqlite3"),
+                patch("src.catalog.fetch_text", side_effect=[first, second]) as fetch,
+                patch("src.catalog.speakerdeck.parse", side_effect=[OSError("download failed"), deck]) as parse,
+            ):
+                report = index_catalog(1, "Python", exclude={"https://speakerdeck.com/author/excluded"})
+        self.assertEqual(report["indexed"], 1)
+        self.assertEqual(report["errors"][0]["error"], "download failed")
+        self.assertEqual(fetch.call_args.args[0], "https://speakerdeck.com/search?q=python&page=2")
+        self.assertEqual(parse.call_count, 2)
+
+    def test_complete_match_ranks_above_a_partial_match_in_the_title(self):
+        root = "https://speakerdeck.com/author/"
+        with TemporaryDirectory() as directory:
+            with patch("src.catalog.DATABASE", Path(directory) / "index.sqlite3"):
+                with closing(open_index()) as database:
+                    save_deck(database, root + "partial", {"title": "Python", "slides": []})
+                    save_deck(database, root + "full", {
+                        "title": "Workshop", "slides": [{"content": "We cover Python and recursion."}],
+                    })
+                results = search_presentations("Python recursion", 2)
+        self.assertEqual([item["url"] for item in results], [root + "full", root + "partial"])
+
+    def test_collection_adds_new_decks_and_catalog_pages_saved_reports(self):
+        root = "https://speakerdeck.com/author/"
+        html = """
+            <a class="deck-preview-link" href="/author/first">First</a>
+            <a class="deck-preview-link" href="/author/second">Second</a>
+        """
+        first = {"source_url": root + "first", "title": "First", "slides": []}
+        second = {"source_url": root + "second", "title": "Second", "slides": []}
+        with TemporaryDirectory() as directory:
+            with (
+                patch("src.catalog.DATABASE", Path(directory) / "index.sqlite3"),
+                patch("src.catalog.fetch_text", return_value=html),
+                patch("src.catalog.speakerdeck.parse", side_effect=[first, second]) as parse,
+            ):
+                index_catalog(1, skip_cached=True)
+                index_catalog(1, skip_cached=True)
+                self.assertEqual(index_catalog(1, skip_cached=True)["indexed"], 0)
+                self.assertEqual(catalog_page(1, limit=1), {
+                    "total": 2, "items": [{"title": "First", "url": root + "first", "cached": True}],
+                })
+                self.assertEqual(cached_presentation(root + "second"), second)
+        self.assertEqual([call.args[0] for call in parse.call_args_list], [root + "first", root + "second"])
