@@ -1,11 +1,10 @@
 """Parse public Speaker Deck presentations."""
 
 import re
-import ssl
 from html.parser import HTMLParser
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+
+from src.http import fetch_text
 
 
 class DeckPage(HTMLParser):
@@ -67,38 +66,23 @@ def slide_index(url):
 
 
 def fetch_page(url):
-    try:
-        with urlopen(url, timeout=20) as response:
-            html = response.read().decode(response.headers.get_content_charset() or "utf-8")
-    except HTTPError as error:
-        if error.code == 404:
-            raise OSError("Speaker Deck page was not found (HTTP 404).") from error
-        raise OSError(f"Speaker Deck returned HTTP {error.code}: {error.reason}.") from error
-    except URLError as error:
-        raise OSError(connection_error_message(error.reason)) from error
-    except TimeoutError as error:
-        raise OSError(connection_error_message(error)) from error
     page = DeckPage()
-    page.feed(html)
+    page.feed(fetch_text(url, "Speaker Deck"))
     page.close()
     return page
 
 
-def connection_error_message(reason):
-    if isinstance(reason, TimeoutError):
-        return "Timed out while loading Speaker Deck."
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        return f"Could not verify the TLS certificate for Speaker Deck. {reason}"
-    return f"Could not connect to Speaker Deck. {reason}"
+def matches(url):
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.netloc.lower() == "speakerdeck.com"
+        and re.fullmatch(r"/[\w-]+/[\w-]+/?", parsed.path) is not None
+    )
 
 
 def parse(url):
-    parsed = urlsplit(url)
-    if (
-        parsed.scheme != "https"
-        or parsed.netloc.lower() != "speakerdeck.com"
-        or not re.fullmatch(r"/[\w-]+/[\w-]+/?", parsed.path)
-    ):
+    if not matches(url):
         raise ValueError("Expected a public https://speakerdeck.com/author/deck URL.")
 
     page = fetch_page(url)

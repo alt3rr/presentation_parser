@@ -27,7 +27,7 @@ class SpeakerDeckTest(unittest.TestCase):
             (URLError(ssl.SSLCertVerificationError("expired")), "TLS certificate"),
         ):
             with self.subTest(error=error):
-                with patch.object(speakerdeck, "urlopen", side_effect=error):
+                with patch("src.http.urlopen", side_effect=error):
                     with self.assertRaisesRegex(OSError, message):
                         speakerdeck.fetch_page(URL)
 

@@ -7,6 +7,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from src.parser import parse_presentation
+from src.search import search_presentations
 
 
 def save_json(output, presentation):
@@ -30,9 +31,16 @@ def main():
     parse = commands.add_parser("parse", help="Save a public presentation as JSON.")
     parse.add_argument("--url", required=True)
     parse.add_argument("--output", type=Path, default=Path("presentation.json"))
+    search = commands.add_parser("search", help="Find presentations by topic.")
+    search.add_argument("topic")
+    search.add_argument("--limit", type=int, default=5)
     args = parser.parse_args()
 
     try:
+        if args.command == "search":
+            results = search_presentations(args.topic, args.limit)
+            print(json.dumps(results, ensure_ascii=False, indent=2))
+            return 0
         presentation = parse_presentation(args.url)
         save_json(args.output, presentation)
     except (OSError, ValueError) as error:
