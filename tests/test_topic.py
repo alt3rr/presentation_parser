@@ -18,6 +18,7 @@ class TopicTest(unittest.TestCase):
                 patch.object(sys, "argv", args),
                 patch("src.topic.catalog.DATABASE") as database,
                 patch("src.topic.catalog.cached_presentation", return_value=None),
+                patch("src.topic.catalog.index_web", return_value=[]),
                 patch("src.topic.catalog.index_catalog", return_value={"errors": [], "discovered": []}) as index,
                 patch("src.topic.search_presentations", return_value=candidates) as search,
                 patch("src.topic.parse_presentation", side_effect=outcomes) as parse,
@@ -46,7 +47,7 @@ class TopicTest(unittest.TestCase):
         report = self.run_topic(candidates, [OSError("download failed"), slides], 1)
         self.assertEqual(report, {"topic": "Python basics", "results": [
             {**candidates[0], "error": "download failed"},
-            {**candidates[1], "presentation": slides},
+            {**candidates[1], "presentation": slides, "matches": [{"order": 1, "excerpt": "Python basics"}]},
         ]})
 
     def test_no_candidates_produces_an_empty_report(self):
@@ -56,7 +57,9 @@ class TopicTest(unittest.TestCase):
         candidate = {"title": "Success", "url": "https://speakerdeck.com/demo/success"}
         presentation = {"slides": [{"order": 1, "content": "Python basics", "images": []}]}
         report = self.run_topic([candidate], [presentation], 0)
-        self.assertEqual(report["results"], [{**candidate, "presentation": presentation}])
+        self.assertEqual(report["results"], [
+            {**candidate, "presentation": presentation, "matches": [{"order": 1, "excerpt": "Python basics"}]},
+        ])
 
     def test_supplements_local_hits_and_preserves_provider_matches(self):
         local = {"title": "Local", "url": "https://speakerdeck.com/demo/local"}
@@ -69,6 +72,7 @@ class TopicTest(unittest.TestCase):
             patch("src.topic.catalog.DATABASE") as database,
             patch("src.topic.search_presentations", return_value=[local]),
             patch("src.topic.catalog.cached_presentation", return_value={"slides": []}),
+            patch("src.topic.catalog.index_web", return_value=[]),
             patch("src.topic.catalog.index_catalog", return_value={"errors": [], "discovered": [remote]}) as collect,
         ):
             database.is_file.return_value = True

@@ -6,18 +6,23 @@ from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
 
-from src.catalog import index_catalog, index_url
-from src.export import to_markdown
+from src.catalog import index_catalog, index_site, index_url, index_web
+from src.export import to_html, to_markdown
 from src.parser import parse_presentation
 from src.search import search_presentations
 from src.topic import parse_topic
 
 
+REPORT_FORMATS = {"json": "json", "markdown": "md", "html": "html"}
+
+
 def save_report(output, report, output_format):
-    result = (
-        to_markdown(report) if output_format == "markdown"
-        else json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-    )
+    if output_format == "html":
+        result = to_html(report)
+    elif output_format == "markdown":
+        result = to_markdown(report)
+    else:
+        result = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     temporary_path = None
     try:
         with NamedTemporaryFile(
@@ -45,17 +50,26 @@ def main():
     source = index.add_mutually_exclusive_group()
     source.add_argument("--topic", help="Collect presentations from Speaker Deck search results.")
     source.add_argument("--url", help="Add one supported presentation to the local index.")
+    source.add_argument("--site", help="Discover Reveal.js decks linked from a public index page.")
+    source.add_argument("--web", metavar="TOPIC", help="Discover presentations in public web results.")
     topic = commands.add_parser("parse-topic", help="Find and parse presentations by topic.")
     topic.add_argument("topic")
     topic.add_argument("--limit", type=int, default=5)
     topic.add_argument("--output", type=Path)
     for command in (parse, topic):
-        command.add_argument("--format", choices=("json", "markdown"), default="json")
+        command.add_argument("--format", choices=REPORT_FORMATS, default="json")
     args = parser.parse_args()
 
     try:
         if args.command == "index":
-            report = index_url(args.url) if args.url else index_catalog(args.limit, args.topic)
+            if args.url:
+                report = index_url(args.url)
+            elif args.site:
+                report = index_site(args.site, args.limit)
+            elif args.web:
+                report = {"indexed": len(index_web(args.web, args.limit)), "errors": []}
+            else:
+                report = index_catalog(args.limit, args.topic)
             report.pop("discovered", None)
             print(json.dumps(report, indent=2))
             return int(bool(report["errors"] or report.get("warning")))
@@ -65,7 +79,7 @@ def main():
             return 0
         if args.command == "parse-topic":
             report = parse_topic(args.topic, args.limit)
-            extension = "md" if args.format == "markdown" else "json"
+            extension = REPORT_FORMATS[args.format]
             output = args.output or Path(f"topic-results.{extension}")
             save_report(output, report, args.format)
             results = report["results"]
@@ -75,7 +89,7 @@ def main():
                 print(report["warning"], file=sys.stderr)
             return int(parsed < len(results) or bool(report.get("warning")))
         presentation = parse_presentation(args.url)
-        extension = "md" if args.format == "markdown" else "json"
+        extension = REPORT_FORMATS[args.format]
         output = args.output or Path(f"presentation.{extension}")
         save_report(output, presentation, args.format)
     except (OSError, ValueError) as error:

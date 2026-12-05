@@ -4,19 +4,19 @@ from contextlib import closing
 from html.parser import HTMLParser
 import json
 from pathlib import Path
-import re
 import sqlite3
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from src.adapters import speakerdeck
 from src.http import fetch_text
+from src.keywords import OOP_WORDS, topic_groups, topic_terms
 from src.parser import parse_presentation
+from src.reveal_catalog import discover_site
+from src.web_discovery import web_presentations
 
 
 DATABASE = Path("presentation-index.sqlite3")
 CATALOG = "https://speakerdeck.com/c/programming"
-STOP_WORDS = {"что", "такое", "это", "про", "о", "об", "the", "what", "is", "about"}
-OOP_WORDS = {"ооп", "oop"}
 MAX_CATALOG_PAGES = 4
 EXTRA_DOWNLOAD_ATTEMPTS = 5
 
@@ -62,11 +62,6 @@ def open_index():
     return database
 
 
-def topic_terms(topic):
-    words = re.findall(r"[^\W_]+", topic.casefold())
-    return list(dict.fromkeys(word for word in words if word not in STOP_WORDS))
-
-
 def save_deck(database, url, deck):
     content = "\n".join(slide["content"] for slide in deck["slides"])
     with database:
@@ -90,6 +85,36 @@ def index_url(url):
 def index_presentation(deck):
     with closing(open_index()) as database:
         save_deck(database, deck["source_url"], deck)
+
+
+def index_site(seed, limit):
+    with closing(open_index()) as database:
+        def is_cached(url):
+            return database.execute("SELECT 1 FROM presentations WHERE url = ?", (url,)).fetchone() is not None
+
+        decks, errors = discover_site(seed, limit, is_cached)
+        for deck in decks:
+            save_deck(database, deck["source_url"], deck)
+    return {"indexed": len(decks), "errors": errors}
+
+
+def index_web(topic, limit, *, exclude=()):
+    words = topic_terms(topic)
+    if not words:
+        raise ValueError("Укажи тему для поиска.")
+    if not 1 <= limit <= 20:
+        raise ValueError("Число презентаций должно быть от 1 до 20.")
+    query = " ".join(
+        "object-oriented programming" if word in OOP_WORDS else word for word in words
+    )
+    decks = web_presentations(query, limit, exclude=exclude)
+    with closing(open_index()) as database:
+        for deck in decks:
+            save_deck(database, deck["source_url"], deck)
+    return [
+        {"title": deck["title"], "url": deck["source_url"], "presentation": deck}
+        for deck in decks
+    ]
 
 
 def catalog_page(offset, limit=20):
@@ -164,19 +189,14 @@ def index_catalog(limit, topic=None, *, exclude=(), skip_cached=False):
 
 
 def search_index(topic, limit):
-    words = topic_terms(topic)
-    if not words:
+    concepts = topic_groups(topic)
+    if not concepts:
         raise ValueError("Укажи тему для поиска.")
     if not 1 <= limit <= 20:
         raise ValueError("Число результатов должно быть от 1 до 20.")
     if not DATABASE.is_file():
         raise ValueError("Каталог пуст. Сначала выполни python -m src.main index.")
-    groups = [f'"{word}"' for word in words]
-    oop_phrase = {"object", "oriented", "programming"}
-    if OOP_WORDS.intersection(words) or oop_phrase <= set(words):
-        aliases = OOP_WORDS | (oop_phrase if oop_phrase <= set(words) else set())
-        groups = [f'"{word}"' for word in words if word not in aliases]
-        groups.append('("ооп" OR "oop" OR "object oriented programming")')
+    groups = ["(" + " OR ".join(f'"{term}"' for term in group) + ")" for group in concepts]
     with closing(open_index()) as database:
         rows = database.execute(
             """

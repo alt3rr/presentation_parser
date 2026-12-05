@@ -7,9 +7,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
-from urllib.request import build_opener
 
-from src.http import SameOriginRedirect
+from src.http import fetch_bytes
 
 
 MAX_SLIDES = 5
@@ -28,12 +27,9 @@ def supported_image(url, source_url):
 
 
 def recognize(url, powershell, language):
-    with build_opener(SameOriginRedirect()).open(url, timeout=15) as response:
-        if response.headers.get_content_type() not in {"image/jpeg", "image/png", "image/bmp"}:
-            raise OSError("Unsupported OCR image format.")
-        image = response.read(MAX_IMAGE_BYTES + 1)
-    if len(image) > MAX_IMAGE_BYTES:
-        raise OSError("Slide image is too large for OCR.")
+    image, headers, _ = fetch_bytes(url, "Slide image", same_origin=True, max_bytes=MAX_IMAGE_BYTES)
+    if headers.get_content_type() not in {"image/jpeg", "image/png", "image/bmp"}:
+        raise OSError("Unsupported OCR image format.")
 
     with TemporaryDirectory() as directory:
         path = Path(directory) / "slide.img"

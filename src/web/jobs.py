@@ -7,7 +7,7 @@ import sqlite3
 from threading import Event, Thread
 from uuid import uuid4
 
-from src.catalog import index_catalog, index_presentation
+from src.catalog import index_catalog, index_presentation, index_site
 from src.parser import parse_presentation
 from src.topic import parse_topic
 
@@ -121,6 +121,9 @@ class JobStore:
                 set_stage("collecting")
                 payload = index_catalog(request["limit"], request.get("topic"), skip_cached=True)
                 payload.pop("discovered", None)
+            elif request["kind"] == "site":
+                set_stage("collecting")
+                payload = index_site(request["url"], request["limit"])
             else:
                 set_stage("collecting")
                 payload = parse_presentation(request["url"])

@@ -104,11 +104,18 @@ def parse(url):
     if not matches(url):
         raise ValueError("Expected a Reveal.js page on GitHub Pages or revealjs.com.")
     html, final_url = fetch_document(url, "Reveal.js", same_origin=True)
+    deck = parse_html(url, final_url, html)
+    if deck is None:
+        raise ValueError("No inline Reveal.js slides were found on this page.")
+    return deck
+
+
+def parse_html(url, final_url, html):
     page = RevealPage(final_url)
     page.feed(html)
     page.close()
     if not page.slides:
-        raise ValueError("No inline Reveal.js slides were found on this page.")
+        return None
     return {
         "source_url": url,
         "title": " ".join(page.title.split()) or "Reveal.js",

@@ -1,8 +1,10 @@
 __pycache__/
 presentation.json
 presentation.md
+presentation.html
 topic-results.json
 topic-results.md
+topic-results.html
 presentation-index.sqlite3*
 presentation-jobs.sqlite3*
 PROJECT_STATUS.md

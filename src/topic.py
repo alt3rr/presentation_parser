@@ -1,6 +1,7 @@
 """Discover and parse presentations for a topic."""
 
 from src import catalog
+from src.matches import matching_slides
 from src.parser import parse_presentation
 from src.search import search_presentations
 
@@ -19,19 +20,36 @@ def parse_topic(topic, limit=5, *, progress=None):
         else:
             results.append({**candidate, "presentation": presentation})
     remaining = limit - sum("presentation" in result for result in results)
+    warning = None
+    excluded = {candidate["url"] for candidate in candidates}
+    if remaining:
+        if progress is not None:
+            progress("collecting")
+        try:
+            new_results = catalog.index_web(topic, remaining, exclude=excluded)
+        except OSError as error:
+            warning = str(error)
+        else:
+            results.extend(new_results)
+            excluded.update(result["url"] for result in new_results)
+            remaining -= len(new_results)
     if remaining:
         try:
-            if progress is not None:
-                progress("collecting")
-            indexing = catalog.index_catalog(
-                remaining, topic, exclude={candidate["url"] for candidate in candidates}
-            )
+            indexing = catalog.index_catalog(remaining, topic, exclude=excluded)
         except OSError as error:
             if not results:
                 raise
-            return {"topic": topic.strip(), "results": results, "warning": str(error)}
-        results.extend(indexing["discovered"])
-        results.extend({"title": error["url"], **error} for error in indexing["errors"])
-        if indexing.get("warning"):
-            return {"topic": topic.strip(), "results": results, "warning": indexing["warning"]}
-    return {"topic": topic.strip(), "results": results}
+            warning = "; ".join(filter(None, (warning, str(error))))
+        else:
+            results.extend(indexing["discovered"])
+            results.extend({"title": error["url"], **error} for error in indexing["errors"])
+            warning = "; ".join(filter(None, (warning, indexing.get("warning"))))
+    for result in results:
+        if "presentation" in result:
+            matches = matching_slides(topic, result["presentation"])
+            if matches:
+                result["matches"] = matches
+    report = {"topic": topic.strip(), "results": results}
+    if warning:
+        report["warning"] = warning
+    return report

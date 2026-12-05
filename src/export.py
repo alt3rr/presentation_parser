@@ -1,5 +1,6 @@
-"""Render presentation and collection reports as Markdown."""
+"""Render presentation and collection reports for reading and sharing."""
 
+from html import escape
 import re
 from urllib.parse import quote, urlsplit
 
@@ -18,12 +19,18 @@ def link(label, url):
     return plain(label)
 
 
-def deck_lines(deck, level):
+def deck_lines(deck, level, matches=()):
     heading = "#" * level
     yield f"{heading} {plain(deck['title'])}"
     yield ""
     yield link("Источник", deck["source_url"])
     yield ""
+    if matches:
+        yield "Слайды по теме:"
+        yield ""
+        for match in matches:
+            yield f"- Слайд {match['order']}: {plain(match['excerpt'])}"
+        yield ""
     for slide in deck["slides"]:
         yield f"{heading}# Слайд {slide['order']}"
         yield ""
@@ -45,7 +52,7 @@ def to_markdown(report):
         lines = [f"# {plain(report['topic'])}", ""]
         for item in report["results"]:
             if "presentation" in item:
-                lines.extend(deck_lines(item["presentation"], 2))
+                lines.extend(deck_lines(item["presentation"], 2, item.get("matches", ())))
             else:
                 lines.extend([
                     f"## {plain(item['title'])}", "",
@@ -61,3 +68,98 @@ def to_markdown(report):
     if report.get("warning"):
         lines.extend(["", f"Предупреждение: {plain(report['warning'])}"])
     return "\n".join(lines).rstrip() + "\n"
+
+
+def html_link(label, url):
+    parts = urlsplit(url)
+    if parts.scheme in {"http", "https"} and parts.netloc:
+        return f'<a href="{escape(url, quote=True)}">{escape(label)}</a>'
+    return escape(label)
+
+
+def html_deck(deck, prefix, matches=(), heading=True):
+    parts = [f'<section id="{prefix}">']
+    if heading:
+        parts.append(f"<h2>{escape(deck['title'])}</h2>")
+    parts.append(f"<p>{html_link('Источник', deck['source_url'])}</p>")
+    if matches:
+        parts.append("<h3>Слайды по теме</h3><ul>")
+        for match in matches:
+            order = int(match["order"])
+            parts.append(
+                f'<li><a href="#{prefix}-slide-{order}">Слайд {order}</a>: {escape(match["excerpt"])}</li>'
+            )
+        parts.append("</ul>")
+    for slide in deck["slides"]:
+        order = int(slide["order"])
+        parts.append(f'<article id="{prefix}-slide-{order}"><h3>Слайд {order}</h3>')
+        if slide.get("text_source") == "ocr":
+            parts.append("<p><small>Распознано с изображения</small></p>")
+        parts.append(f'<p class="slide-text">{escape(slide["content"]) or "Текст недоступен."}</p>')
+        if slide["images"]:
+            links = ", ".join(
+                html_link(f"Изображение {number}", url)
+                for number, url in enumerate(slide["images"], start=1)
+            )
+            parts.append(f"<p>{links}</p>")
+        parts.append("</article>")
+    parts.append("</section>")
+    return parts
+
+
+def to_html(report):
+    if "slides" in report:
+        title = report["title"]
+        content = html_deck(report, "deck-1", heading=False)
+    elif "results" in report:
+        title = report["topic"]
+        content = []
+        if report["results"]:
+            content.append('<nav aria-label="Презентации"><ul>')
+            for number, item in enumerate(report["results"], start=1):
+                label = item["presentation"]["title"] if "presentation" in item else item["title"]
+                content.append(f'<li><a href="#deck-{number}">{escape(label)}</a></li>')
+            content.append("</ul></nav>")
+        else:
+            content.append("<p>Презентации не найдены.</p>")
+        for number, item in enumerate(report["results"], start=1):
+            prefix = f"deck-{number}"
+            if "presentation" in item:
+                content.extend(html_deck(item["presentation"], prefix, item.get("matches", ())))
+            else:
+                content.append(
+                    f'<section id="{prefix}"><h2>{escape(item["title"])}</h2>'
+                    f'<p>{html_link("Источник", item["url"])}</p>'
+                    f'<p>Ошибка: {escape(item["error"])}</p></section>'
+                )
+    else:
+        title = "Пополнение каталога"
+        content = [f"<p>Сохранено презентаций: {int(report['indexed'])}.</p>"]
+        for error in report["errors"]:
+            content.append(f"<p>{html_link('Источник', error['url'])}: {escape(error['error'])}</p>")
+    if report.get("warning"):
+        content.append(f"<p>Предупреждение: {escape(report['warning'])}</p>")
+    body = "\n".join(content)
+    title = escape(title)
+    return f"""<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+body {{color:#172620;background:#f2f5ef;font:1rem/1.6 system-ui,sans-serif;margin:0}}
+main {{max-width:760px;margin:auto;padding:3rem 1.25rem}}
+h1,h2,h3 {{line-height:1.2}}
+a {{color:#12593d;overflow-wrap:anywhere}}
+section {{margin-top:2rem}}
+article {{background:white;border:1px solid #d5ded4;border-radius:.5rem;padding:1rem;margin:1rem 0}}
+article h3 {{margin-top:0}} .slide-text {{white-space:pre-wrap;overflow-wrap:anywhere}}
+:target {{outline:2px solid #12593d;outline-offset:3px}}
+@media print {{body,article {{background:white}} main {{padding:0}} article {{break-inside:avoid}}}}
+</style>
+<main>
+<h1>{title}</h1>
+{body}
+</main>
+</html>
+"""

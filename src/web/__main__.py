@@ -5,8 +5,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from src.adapters import reveal
 from src.catalog import cached_presentation, catalog_page, topic_terms
-from src.export import to_markdown
+from src.export import to_html, to_markdown
 from src.web.jobs import JobBusy, JobStore
 
 
@@ -24,16 +25,20 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_content(status, "application/json; charset=utf-8", body)
 
-    def send_markdown(self, payload):
-        filename = "presentation.md" if "slides" in payload else (
-            "topic-results.md" if "results" in payload else "catalog-report.md"
+    def send_report(self, payload, output_format):
+        basename = "presentation" if "slides" in payload else (
+            "topic-results" if "results" in payload else "catalog-report"
         )
-        self.send_content(200, "text/markdown; charset=utf-8", to_markdown(payload).encode("utf-8"), filename)
+        if output_format == "html":
+            self.send_content(200, "text/html; charset=utf-8", to_html(payload).encode("utf-8"), basename + ".html")
+        else:
+            self.send_content(200, "text/markdown; charset=utf-8", to_markdown(payload).encode("utf-8"), basename + ".md")
 
     def do_GET(self):
         address = urlsplit(self.path)
+        query = parse_qs(address.query, keep_blank_values=True)
+        output_format = query.get("format", [None])[0]
         if address.path == "/api/catalog":
-            query = parse_qs(address.query, keep_blank_values=True)
             try:
                 offset = int(query.get("offset", ["0"])[0])
                 if not 0 <= offset < 2**31:
@@ -43,13 +48,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_json(200, catalog_page(offset))
         elif address.path == "/api/catalog/presentation":
-            query = parse_qs(address.query)
             url = query.get("url", [""])[0]
             deck = cached_presentation(url)
             if deck is None:
                 self.send_json(404, {"error": "Презентация целиком ещё не сохранена."})
-            elif query.get("format") == ["markdown"]:
-                self.send_markdown(deck)
+            elif output_format in {"markdown", "html"}:
+                self.send_report(deck, output_format)
             else:
                 self.send_json(200, deck)
         elif self.path == "/api/jobs":
@@ -58,9 +62,9 @@ class Handler(BaseHTTPRequestHandler):
             job = self.server.jobs.get(address.path.removeprefix("/api/jobs/"))
             if job is None:
                 self.send_json(404, {"error": "Задание не найдено."})
-            elif parse_qs(address.query).get("format") == ["markdown"]:
+            elif output_format in {"markdown", "html"}:
                 if job["state"] == "completed":
-                    self.send_markdown(job["payload"])
+                    self.send_report(job["payload"], output_format)
                 else:
                     self.send_json(409, {"error": "Отчёт ещё недоступен."})
             else:
@@ -89,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.send_json(202, {"id": new_id})
             return
-        if self.path not in {"/api/topic", "/api/presentation", "/api/collection"}:
+        if self.path not in {"/api/topic", "/api/presentation", "/api/collection", "/api/site"}:
             self.send_error(404)
             return
         if self.headers.get_content_type() != "application/json":
@@ -116,6 +120,15 @@ class Handler(BaseHTTPRequestHandler):
                     topic or "Общий каталог",
                     {"kind": kind, "topic": topic or None, "limit": limit},
                 )
+            elif self.path == "/api/site":
+                url, limit = request.get("url"), request.get("limit", 5)
+                if not isinstance(url, str) or not reveal.matches(url.strip()):
+                    raise ValueError("Укажи HTTPS-страницу на GitHub Pages или revealjs.com.")
+                if type(limit) is not int or not 1 <= limit <= 20:
+                    raise ValueError("Укажи число презентаций от 1 до 20.")
+                job_id = self.server.jobs.enqueue(url.strip(), {
+                    "kind": "site", "url": url.strip(), "limit": limit,
+                })
             else:
                 url = request.get("url")
                 if not isinstance(url, str) or not url.strip():
