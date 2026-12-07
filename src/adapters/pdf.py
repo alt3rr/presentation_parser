@@ -1,10 +1,15 @@
 """Extract text from PDF pages and classify likely slide decks."""
 
 from io import BytesIO
+import json
 from pathlib import PurePosixPath
 import re
 from statistics import median
+import subprocess
+import sys
 from urllib.parse import unquote, urldefrag, urlsplit
+
+from src.runtime import PROJECT, project_python
 
 
 MAX_PAGES = 300
@@ -12,12 +17,27 @@ MAX_TEXT = 4 * 1024 * 1024
 SLIDE_HINT = re.compile(r"\b(slides?|presentation|beamer|powerpoint|слайды|презентация)\b", re.IGNORECASE)
 
 
-def parse_bytes(data, url):
+def parse_bytes(data, url, *, local_only=False):
     try:
         from pypdf import PdfReader
         from pypdf.errors import PdfReadError
     except ImportError as error:
-        raise ValueError("Для разбора PDF установи зависимости из requirements.txt.") from error
+        python = None if local_only else project_python()
+        if python is None:
+            raise ValueError("Для разбора PDF установи зависимости из requirements.txt.") from error
+        try:
+            process = subprocess.run(
+                [str(python), "-m", "src.adapters.pdf", url],
+                cwd=PROJECT, input=data, capture_output=True, timeout=30, check=True,
+            )
+            response = json.loads(process.stdout)
+        except subprocess.TimeoutExpired as failure:
+            raise ValueError("Разбор PDF превысил лимит времени.") from failure
+        except (OSError, ValueError, subprocess.SubprocessError) as failure:
+            raise ValueError("Не удалось запустить локальный PDF-парсер из .venv.") from failure
+        if "error" in response:
+            raise ValueError(response["error"])
+        return response["presentation"]
 
     url = urldefrag(url).url
     filename = PurePosixPath(unquote(urlsplit(url).path)).stem
@@ -67,3 +87,11 @@ def parse_bytes(data, url):
         "presentation_like": presentation_like,
         "slides": slides,
     }
+
+
+if __name__ == "__main__":
+    try:
+        result = {"presentation": parse_bytes(sys.stdin.buffer.read(), sys.argv[1], local_only=True)}
+    except ValueError as error:
+        result = {"error": str(error)}
+    print(json.dumps(result))

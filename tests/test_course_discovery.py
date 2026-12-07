@@ -8,7 +8,7 @@ class CourseDiscoveryTest(unittest.TestCase):
     def test_selects_lecture_from_an_open_course_by_its_row_context(self):
         base = "https://ocw.mit.edu/"
         course = base + "courses/introduction-to-python/"
-        lecture_list = course + "pages/lecture-slides/"
+        lecture_list = course + "resources/lecture-slides/"
         lecture = course + "resources/lecture-8/"
         unrelated = course + "resources/lecture-1/"
         pdf = course + "lecture-8.pdf"

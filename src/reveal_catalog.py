@@ -53,7 +53,7 @@ def discover_site(seed, limit, is_cached):
 
     seed = urldefrag(seed).url
     html, final_url = fetch_document(seed, "Reveal.js collection", same_origin=True)
-    deck = reveal.parse_html(final_url, final_url, html)
+    deck = reveal.parse_html(final_url, final_url, html, load_markdown=reveal.fetch_markdown)
     if deck is not None:
         return ([] if is_cached(final_url) else [enrich(deck)]), []
 
@@ -80,7 +80,7 @@ def discover_site(seed, limit, is_cached):
         if final_url != url and (final_url in visited or is_cached(final_url)):
             continue
         visited.add(final_url)
-        deck = reveal.parse_html(final_url, final_url, html)
+        deck = reveal.parse_html(final_url, final_url, html, load_markdown=reveal.fetch_markdown)
         if deck is not None:
             decks.append(enrich(deck))
     return decks, errors

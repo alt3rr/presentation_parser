@@ -9,10 +9,11 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 from src.adapters import speakerdeck
 from src.http import fetch_text
-from src.keywords import OOP_WORDS, topic_groups, topic_patterns, topic_terms, topic_variants
+from src.keywords import OOP_WORDS, topic_groups, topic_patterns, topic_terms, topic_variants, wants_lecture
 from src.parser import parse_presentation
 from src.reveal_catalog import discover_site
-from src.web_discovery import document_matches, web_presentations
+from src.web_discovery import document_matches, is_lecture, web_presentations
+from src.query_planning import alternate_formulations
 
 
 DATABASE = Path("presentation-index.sqlite3")
@@ -98,16 +99,22 @@ def index_site(seed, limit):
     return {"indexed": len(decks), "errors": errors}
 
 
-def index_web(topic, limit, *, exclude=(), log=None):
+def index_web(topic, limit, *, exclude=(), log=None, on_partial=None):
     words = topic_terms(topic)
     if not words:
         raise ValueError("Укажи тему для поиска.")
     if not 1 <= limit <= 20:
         raise ValueError("Число презентаций должно быть от 1 до 20.")
     variants = topic_variants(topic)
-    query = web_query(variants[-1])
+    query = web_query(variants[-1], concise=True)
     localized_query = " ".join(words) if len(variants) > 1 else None
     options = {"log": log} if log is not None else {}
+    if on_partial is not None:
+        options["on_partial"] = on_partial
+        if alternate_queries := tuple(dict.fromkeys(
+            query for variant in variants for query in alternate_formulations(variant)
+        )):
+            options["alternate_queries"] = alternate_queries
     decks = web_presentations(query, limit, exclude=exclude, localized_query=localized_query, **options)
     with closing(open_index()) as database:
         for deck in decks:
@@ -118,9 +125,15 @@ def index_web(topic, limit, *, exclude=(), log=None):
     ]
 
 
-def web_query(topic):
+def web_query(topic, *, concise=False):
+    words = topic_terms(topic)
+    if concise:
+        framing = {"origin", "origins", "overview", "introduction", "explanation"}
+        core = [word for word in words if word not in framing]
+        if len(core) >= 2:
+            words = core
     return " ".join(
-        "object-oriented programming" if word in OOP_WORDS else word for word in topic_terms(topic)
+        "object-oriented programming" if word in OOP_WORDS else word for word in words
     )
 
 
@@ -203,7 +216,7 @@ def catalog_page(offset, limit=20, topic=""):
     return result
 
 
-def index_catalog(limit, topic=None, *, exclude=(), skip_cached=False):
+def index_catalog(limit, topic=None, *, exclude=(), skip_cached=False, on_partial=None):
     if not 1 <= limit <= 20:
         raise ValueError("Число презентаций должно быть от 1 до 20.")
     page_url = CATALOG
@@ -217,6 +230,7 @@ def index_catalog(limit, topic=None, *, exclude=(), skip_cached=False):
     discovered = []
     errors = []
     patterns = [topic_patterns(variant) for variant in topic_variants(topic)] if topic is not None else []
+    lecture = topic is not None and wants_lecture(topic)
     downloads = 0
     seen_urls = set(exclude)
     seen_pages = set()
@@ -249,9 +263,13 @@ def index_catalog(limit, topic=None, *, exclude=(), skip_cached=False):
                 except (OSError, ValueError) as error:
                     errors.append({"url": url, "error": str(error)})
                 else:
-                    if not patterns or any(document_matches(deck, variant) for variant in patterns):
+                    if lecture and not is_lecture(deck):
+                        continue
+                    if topic is None or any(document_matches(deck, variant, opening_only=lecture) for variant in patterns):
                         save_deck(database, url, deck)
                         discovered.append({"title": deck["title"], "url": url, "presentation": deck})
+                    elif on_partial is not None:
+                        on_partial(deck)
 
                 if len(discovered) == limit or downloads >= limit + EXTRA_DOWNLOAD_ATTEMPTS:
                     return {"indexed": len(discovered), "errors": errors, "discovered": discovered}

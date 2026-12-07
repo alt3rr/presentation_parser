@@ -48,6 +48,9 @@ class PdfTest(unittest.TestCase):
         deck = {"source_url": other, "title": "Python", "slides": [{"content": "Python classes"}]}
         with (
             patch("src.web_discovery.bing_candidates", return_value=[url, other]),
+            patch("src.web_discovery.github_candidates", return_value=[]),
+            patch("src.web_discovery.course_candidates", return_value=[]),
+            patch("src.web_discovery.commons_candidates", return_value=[]),
             patch("src.web_discovery.parse_presentation", side_effect=[document, deck]),
         ):
             self.assertEqual(web_presentations("Python", 1), [deck])

@@ -103,10 +103,9 @@ def course_candidates(query):
         except OSError:
             continue
         lists = [
-            url for url in pages if "/pages/" in url and any(
-                word in urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
-                for word in ("lecture-slide", "lecture-note", "lecture-material", "lecture-summary")
-            )
+            url for url in pages if any(segment in urlsplit(url).path for segment in ("/pages/", "/resources/"))
+            and any(word in urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+                    for word in ("lecture-slide", "lecture-note", "lecture-material", "lecture-summary"))
         ]
         lists.sort(key=lambda url: "slide" not in url)
         for listing in lists[:MAX_LECTURE_LISTS]:
@@ -116,9 +115,14 @@ def course_candidates(query):
                 continue
             resources = [
                 (url, label) for url, label in links.items()
-                if "/resources/" in url or urlsplit(url).path.lower().endswith((".pdf", ".pptx"))
+                if url != listing and (
+                    "/resources/" in url or urlsplit(url).path.lower().endswith((".pdf", ".pptx"))
+                )
             ]
-            resources.sort(key=lambda item: -sum(bool(pattern.search(item[1])) for pattern in patterns))
+            resources.sort(key=lambda item: (
+                -sum(bool(pattern.search(item[1])) for pattern in patterns),
+                not item[0].lower().endswith((".pdf", ".pptx")),
+            ))
             for url, label in resources[:MAX_RESOURCES]:
                 if urlsplit(url).path.lower().endswith((".pdf", ".pptx")):
                     yield url

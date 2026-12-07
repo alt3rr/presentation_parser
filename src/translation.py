@@ -3,14 +3,18 @@
 import argparse
 from functools import lru_cache
 import hashlib
+import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
 from zipfile import ZipFile
 
 from src.http import fetch_bytes
+from src.runtime import PROJECT, project_python
 
 
 MODEL_DIR = Path(__file__).resolve().parents[1] / ".models" / "ru-en"
@@ -41,6 +45,24 @@ def load_model():
 def english_topic(topic):
     if not RUSSIAN.search(topic) or len(topic) > 250:
         return None
+    result = translate_here(topic)
+    if result is not None or not (MODEL_DIR / "model" / "model.bin").is_file():
+        return result
+    python = project_python()
+    if python is None:
+        return None
+    try:
+        process = subprocess.run(
+            [str(python), "-m", "src.translation", "--translate"],
+            cwd=PROJECT, input=json.dumps(topic), encoding="utf-8",
+            capture_output=True, timeout=15, check=True,
+        )
+        return json.loads(process.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def translate_here(topic):
     with LOCK:
         model = load_model()
         if model is None:
@@ -94,7 +116,11 @@ def install_model(archive_path, destination):
 def main():
     parser = argparse.ArgumentParser(description="Install the optional local Russian-to-English model.")
     parser.add_argument("--archive", type=Path, help="Use a previously downloaded official .argosmodel file.")
+    parser.add_argument("--translate", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.translate:
+        print(json.dumps(translate_here(json.load(sys.stdin))))
+        return
     if MODEL_DIR.is_dir():
         if load_model() is None:
             raise SystemExit("Local translation model or its dependencies could not be loaded.")

@@ -1,1 +1,2 @@
 pypdf[fonts]==7.2.0
+truststore==0.10.5; sys_platform == "win32"

@@ -43,11 +43,38 @@
   .highlights figure { margin: 14px 0; }
   .highlights blockquote { margin: 0 0 6px; border-left: 3px solid #12593d; padding-left: 12px; }
   .highlights button { padding: 4px 8px; text-align: left; }
+  :root { background: #edf2f8; color: #17233c; }
+  main { max-width: 1040px; padding-top: 40px; }
+  .masthead { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between;
+    gap: 16px; padding: clamp(24px, 5vw, 52px); margin-bottom: 20px;
+    background: #162b54; color: #fff; border-radius: 20px; }
+  .masthead h1 { margin: 0; }
+  .masthead a { color: #dce8ff; }
+  form, article, #job-log { border-color: #d5deed; border-radius: 16px; }
+  button { background: #244eaa; }
+  button:hover:not(:disabled) { background: #173c90; }
+  a { color: #244eaa; }
+  #catalog { padding: clamp(16px, 4vw, 32px); background: #fff; border: 1px solid #d5deed; border-radius: 20px; }
+  #catalog-search { padding: 0; border: 0; }
+  article.highlights { background: #e4edff; }
+  .highlights blockquote { border-color: #345bb0; }
+  dialog { box-sizing: border-box; width: min(760px, calc(100% - 24px)); max-height: 85dvh;
+    padding: 0; border: 1px solid #d5deed; border-radius: 16px; color: inherit; }
+  dialog::backdrop { background: #101c38b8; }
+  .preview-header { position: sticky; top: 0; display: flex; flex-wrap: wrap; gap: 12px;
+    justify-content: space-between; align-items: center; padding: 16px;
+    background: #edf2f8; border-bottom: 1px solid #d5deed; }
+  .preview-header h2 { margin: 0; overflow-wrap: anywhere; }
+  .preview-header form { display: block; padding: 0; border: 0; background: transparent; }
+  #slide-preview-content { padding: 16px; overflow-wrap: anywhere; }
+  #slide-preview-content p { white-space: pre-wrap; }
+  img.slide-image { max-width: 100%; }
+  @media (max-width: 420px) { #catalog-search { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <main>
-<h1>Парсер презентаций</h1>
+<header class="masthead"><h1>Парсер презентаций</h1><a href="#catalog">Локальный каталог ↓</a></header>
 <div class="forms">
   <form id="topic">
     <label>Тема<input name="topic" required placeholder="Python для начинающих"></label>
@@ -87,19 +114,22 @@
     <button id="catalog-prev" type="button">Назад</button>
     <button id="catalog-next" type="button">Вперёд</button>
   </div>
-  <form id="collection">
-    <label>Темы пополнения<textarea name="topics" rows="3" placeholder="До восьми тем, по одной на строку. Пустое поле — рубрика Programming."></textarea></label>
-    <label>Число презентаций на тему<input name="limit" type="number" min="1" max="20" value="5" required></label>
-    <button>Пополнить каталог</button>
-  </form>
-  <form id="site">
-    <label>Страница со слайдами Reveal.js<input name="url" type="url" required placeholder="https://…github.io/…"></label>
-    <label>Число презентаций<input name="limit" type="number" min="1" max="20" value="5" required></label>
-    <button>Найти презентации на странице</button>
-  </form>
 </section>
 </main>
+<dialog id="slide-preview" aria-labelledby="slide-heading">
+  <header class="preview-header">
+    <h2 id="slide-heading"></h2>
+    <form method="dialog"><button autofocus>← К результатам</button></form>
+  </header>
+  <div id="slide-preview-content"></div>
+</dialog>
 <script>
+const preview = document.querySelector("#slide-preview");
+let slideTrigger;
+preview.addEventListener("close", () => {
+  slideTrigger?.focus({preventScroll: true});
+  slideTrigger = null;
+});
 const status = document.querySelector("#status");
 const logPanel = document.querySelector("#job-log");
 const jobEvents = document.querySelector("#job-events");
@@ -111,7 +141,7 @@ const downloadHtml = document.querySelector("#download-html");
 const retry = document.querySelector("#retry");
 const historyList = document.querySelector("#history");
 const recent = document.querySelector("#recent");
-const submitButtons = document.querySelectorAll("form:not(#catalog-search) button");
+const submitButtons = document.querySelectorAll("main form:not(#catalog-search) button");
 let report;
 let retryId;
 let view = 0;
@@ -130,15 +160,38 @@ function append(parent, tag, text) {
   return element;
 }
 
-function render(item) {
-  const article = append(results, "article", "");
-  append(article, "h2", item.presentation?.title || item.title);
+function renderSlide(row, slide) {
+  if (slide.page_url) append(row, "a", "Страница PDF").href = slide.page_url;
+  if (slide.text_source === "ocr") append(row, "small", "Текст распознан с изображения");
+  function showImage(url, fullSlide = false) {
+    const image = append(row, "img", "");
+    image.alt = `Слайд ${slide.order}`;
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    if (fullSlide) image.className = "slide-image";
+    image.addEventListener("error", () => {
+      image.remove();
+      append(row, "small", "Источник не отдал изображение.");
+    }, {once: true});
+    image.src = url;
+  }
+  if (slide.preview_url) showImage(slide.preview_url, true);
+  if (slide.content) append(row, "p", slide.content);
+  for (const url of slide.images) showImage(url);
+  if (!slide.content && !slide.preview_url && !slide.images.length) append(row, "p", "Текст и изображения слайда недоступны.");
+}
+
+function render(item, parent = results) {
+  const article = append(parent, "article", "");
+  append(article, item.matched_terms ? "h3" : "h2", item.presentation?.title || item.title);
   if (item.url) append(article, "a", "Открыть источник").href = item.url;
+  if (item.matched_terms?.length) append(article, "p", `Совпали слова темы: ${item.matched_terms.join(", ")}`);
   if (item.error) {
     append(article, "p", item.error);
     return;
   }
   const ocr = item.presentation.ocr;
+  for (const warning of item.presentation.warnings ?? []) append(article, "p", warning);
   if (ocr) {
     append(article, "p", ocr.unavailable
       ? "Локальное распознавание текста недоступно."
@@ -147,7 +200,6 @@ function render(item) {
   const matchList = item.matches?.length ? append(article, "ul", "") : null;
   const details = append(article, "details", "");
   append(details, "summary", `Слайды (${item.presentation.slides.length})`);
-  const slideRows = new Map();
   function showSlides() {
     if (details.querySelector("ol")) return;
     const list = append(details, "ol", "");
@@ -156,31 +208,22 @@ function render(item) {
       const row = append(list, "li", "");
       row.value = slide.order;
       row.tabIndex = -1;
-      slideRows.set(slide.order, row);
-      if (slide.page_url) append(row, "a", "Страница PDF").href = slide.page_url;
-      if (slide.text_source === "ocr") append(row, "small", "Текст распознан с изображения");
-      if (slide.content) append(row, "p", slide.content);
-      for (const url of slide.images) {
-        const image = append(row, "img", "");
-        image.alt = `Слайд ${slide.order}`;
-        image.loading = "lazy";
-        image.addEventListener("error", () => {
-          image.remove();
-          append(row, "small", "Источник не отдал изображение.");
-        }, {once: true});
-        image.src = url;
-      }
+      renderSlide(row, slide);
     }
   }
   details.addEventListener("toggle", () => {
     if (details.open) showSlides();
   });
-  function openSlide(order) {
-    details.open = true;
-    showSlides();
-    const slide = slideRows.get(order);
-    slide?.focus({preventScroll: true});
-    slide?.scrollIntoView({block: "nearest"});
+  function openSlide(order, trigger) {
+    const slide = item.presentation.slides.find(entry => entry.order === order);
+    if (!slide) return;
+    slideTrigger = trigger;
+    document.querySelector("#slide-heading").textContent = `Слайд ${order} · ${item.presentation.title}`;
+    const content = document.querySelector("#slide-preview-content");
+    content.replaceChildren();
+    renderSlide(content, slide);
+    preview.showModal();
+    preview.scrollTop = 0;
   }
   if (matchList) {
     matchList.className = "matches";
@@ -189,7 +232,7 @@ function render(item) {
       const row = append(matchList, "li", "");
       const button = append(row, "button", `Слайд ${match.order}`);
       append(row, "span", match.excerpt);
-      button.addEventListener("click", () => openSlide(match.order));
+      button.addEventListener("click", event => openSlide(match.order, event.currentTarget));
     }
   }
   return openSlide;
@@ -315,7 +358,7 @@ function showReport(payload, reportUrl) {
         const label = `${item.title} · слайд ${item.order}`;
         const openSlide = slidesBySource.get(item.url);
         if (openSlide) {
-          append(caption, "button", label).addEventListener("click", () => openSlide(item.order));
+          append(caption, "button", label).addEventListener("click", event => openSlide(item.order, event.currentTarget));
         } else {
           append(caption, "a", label).href = item.source_url;
         }
@@ -324,6 +367,20 @@ function showReport(payload, reportUrl) {
     status.textContent = items.length
       ? `Разобрано ${items.filter(item => item.presentation).length} из ${items.length}`
       : "Презентации не найдены.";
+    if (report.related_presentations?.length) {
+      status.textContent = `По исходной теме: 0. Похожих презентаций: ${report.related_presentations.length}.`;
+      const related = append(results, "section", "");
+      append(related, "h2", "Похожие презентации");
+      for (const item of report.related_presentations) render(item, related);
+    }
+    if (report.related_articles?.length) {
+      const reading = append(results, "article", "");
+      append(reading, "h2", "Справочные статьи по теме");
+      const list = append(reading, "ul", "");
+      for (const article of report.related_articles) {
+        append(append(list, "li", ""), "a", article.title).href = article.url;
+      }
+    }
   }
   if (report.warning) status.textContent += ` · ${report.warning}`;
   if (report.query_translation) status.textContent += ` · Английская формулировка: ${report.query_translation}`;
@@ -378,7 +435,6 @@ async function submit(event) {
   if (data.limit) data.limit = Number(data.limit);
   if (form.id === "presentation") data.save = form.elements.save.checked;
   if (form.id === "topic") data.new_only = form.elements.new_only.checked;
-  if (form.id === "collection") data.topics = data.topics.split(/\r?\n/).map(topic => topic.trim()).filter(Boolean);
   resetResults();
   status.textContent = "Отправляем запрос…";
   submitButtons.forEach(button => button.disabled = true);
@@ -396,7 +452,7 @@ async function submit(event) {
   }
 }
 
-document.querySelectorAll("form:not(#catalog-search)").forEach(form => form.addEventListener("submit", submit));
+document.querySelectorAll("main form:not(#catalog-search)").forEach(form => form.addEventListener("submit", submit));
 document.querySelector("#catalog-search").addEventListener("submit", event => {
   event.preventDefault();
   catalogOffset = 0;

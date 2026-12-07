@@ -92,6 +92,8 @@ def main():
             results = report["results"]
             parsed = sum("presentation" in result for result in results)
             print(f"Parsed {parsed} of {len(results)} presentations. Report: {output}")
+            if report.get("related_presentations"):
+                print(f"Related presentations: {len(report['related_presentations'])}")
             if report.get("warning"):
                 print(report["warning"], file=sys.stderr)
             return int(parsed < len(results) or bool(report.get("warning")))

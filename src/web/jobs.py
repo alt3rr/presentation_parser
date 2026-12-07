@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from src.catalog import index_catalog, index_presentation, index_site, index_topics
 from src.parser import parse_presentation
+from src.related_reading import related_articles
 from src.topic import parse_topic
 
 
@@ -132,6 +133,16 @@ class JobStore:
                     request["topic"], request["limit"], progress=set_stage,
                     new_only=request.get("new_only", False), log=log,
                 )
+                if "results" in payload and not any("presentation" in item for item in payload["results"]):
+                    log("Проверяем справочные материалы по теме.")
+                    try:
+                        articles = related_articles(request["topic"])
+                    except (OSError, ValueError) as error:
+                        log(f"Справочные материалы: {error}")
+                    else:
+                        if articles:
+                            payload["related_articles"] = articles
+                        log(f"Найдено справочных материалов: {len(articles)}.")
             elif request["kind"] == "collection":
                 set_stage("collecting")
                 if request.get("topics"):

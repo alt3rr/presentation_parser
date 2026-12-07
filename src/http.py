@@ -23,6 +23,12 @@ WINDOWS = sys.platform == "win32"
 WINDOWS_FETCH = Path(__file__).with_name("windows_fetch.ps1")
 
 
+class DownloadHTTPError(OSError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
 class SameOriginRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         source = urlsplit(req.full_url)
@@ -67,7 +73,7 @@ def fetch_bytes(url, source_name, *, same_origin=False, max_bytes=MAX_DOCUMENT_B
             if error.code in RETRYABLE_STATUS and fallback is not None:
                 delay = retry_wait(error.headers.get("Retry-After") if error.headers else None, fallback)
             if error.code not in RETRYABLE_STATUS or delay is None:
-                raise OSError(f"{source_name} returned HTTP {error.code}: {error.reason}.") from error
+                raise DownloadHTTPError(error.code, f"{source_name} returned HTTP {error.code}: {error.reason}.") from error
         except URLError as error:
             if fallback is None or not is_transient(error.reason):
                 raise OSError(connection_error_message(error.reason, source_name)) from error

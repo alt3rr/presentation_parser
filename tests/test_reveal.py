@@ -50,3 +50,52 @@ class RevealTest(unittest.TestCase):
         with patch("src.adapters.reveal.fetch_document", return_value=("<section>Article</section>", URL)):
             with self.assertRaisesRegex(ValueError, "No inline Reveal.js slides"):
                 parse_presentation(URL)
+
+    def test_extracts_inline_markdown_and_preserves_surrounding_html_slides(self):
+        page = """
+        <div class="reveal"><div class="slides">
+          <section>Opening</section>
+          <section data-markdown><textarea data-template>
+          # Recursion
+          ![Flowchart](flow.png)
+          ~~~
+          ---
+          ~~~
+          Note: Private notes
+          ---
+          ## Base case
+          </textarea></section>
+          <section data-markdown><script type="text/template" data-template>
+          # Conclusion
+          </script></section>
+        </div></div>
+        """
+        with patch("src.adapters.reveal.fetch_document", return_value=(page, FINAL_URL)):
+            deck = parse_presentation(URL)
+        slides = deck["slides"]
+        self.assertEqual([slide["order"] for slide in slides], [1, 2, 3, 4])
+        self.assertEqual(slides[1]["content"], "Recursion Flowchart ~~~ --- ~~~")
+        self.assertEqual(slides[1]["images"], [FINAL_URL + "flow.png"])
+        self.assertEqual(slides[2]["content"], "Base case")
+        self.assertEqual(slides[3]["content"], "Conclusion")
+
+    def test_external_markdown_and_embedded_deck(self):
+        wrapper = '<iframe data-src="talk.html"></iframe>'
+        page = """<div class="reveal"><div class="slides">
+          <section data-markdown="assets/slides.md" data-separator-vertical="--"></section>
+          <section data-markdown="https://elsewhere.test/skip.md"></section>
+        </div></div>"""
+        embedded = FINAL_URL + "talk.html"
+        markdown = FINAL_URL + "assets/slides.md"
+        responses = {
+            URL: (wrapper, FINAL_URL),
+            embedded: (page, embedded),
+            markdown: ("# One\n![Diagram](figure.png)\n--\n# Two", markdown),
+        }
+        with patch("src.adapters.reveal.fetch_document", side_effect=lambda url, *args, **kwargs: responses[url]) as fetch:
+            deck = parse_presentation(URL)
+        self.assertEqual(deck["embedded_from"], URL)
+        self.assertEqual(deck["source_url"], embedded)
+        self.assertEqual([slide["content"] for slide in deck["slides"]], ["One Diagram", "Two"])
+        self.assertEqual(deck["slides"][0]["images"], [FINAL_URL + "assets/figure.png"])
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [URL, embedded, markdown])

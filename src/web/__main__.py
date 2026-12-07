@@ -1,6 +1,7 @@
 """Run the local presentation interface with python -m src.web."""
 
 import json
+import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -12,6 +13,11 @@ from src.web.jobs import JobBusy, JobStore
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        if code == 200 and self.command == "GET" and self.path.startswith("/api/jobs"):
+            return
+        super().log_request(code, size)
+
     def send_content(self, status, content_type, body, filename=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -160,7 +166,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(202, {"id": job_id})
 
 
+def compact_pdf_warning(record):
+    if isinstance(record.args, dict) and "new_encoding" in record.args and record.msg.startswith("Advanced encoding "):
+        record.msg = "PDF: для кодировки шрифта %s использована запасная таблица."
+        record.args = (record.args["encoding"],)
+    return True
+
+
 if __name__ == "__main__":
+    logging.getLogger("pypdf._cmap").addFilter(compact_pdf_warning)
     with ThreadingHTTPServer(("127.0.0.1", 8765), Handler) as server:
         server.jobs = JobStore()
         print("http://127.0.0.1:8765", flush=True)
